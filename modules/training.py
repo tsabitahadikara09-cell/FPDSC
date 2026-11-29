@@ -1,137 +1,73 @@
-
+from pathlib import Path
 import numpy as np
-import tensorflow as tf
-from tensorflow.keras import layers, models
+from PIL import Image
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder
+from .dataset import CLASS_CODES
+from .preprocessing import preprocess_image
 
-IMG_SIZE = 128
-BATCH_SIZE = 16
-CLASSES = ["MEL", "NV", "BKL"]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MODEL_DIR = PROJECT_ROOT / "models"
+MODEL_DIR.mkdir(exist_ok=True)
+MODEL_PATH = MODEL_DIR / "dermacnn_model.keras"
 
+def train_model(df, method="Grayscale", epochs=10, batch_size=16,
+                img_size=128, limit_per_class=300, progress_callback=None):
+    # Import TensorFlow hanya ketika tombol training ditekan.
+    import tensorflow as tf
 
-def prepare_data(df):
+    work = df[df["path"].astype(bool)].copy()
+    work = work[work["label"].isin(CLASS_CODES)]
+    if limit_per_class and int(limit_per_class) > 0:
+        work = (work.groupby("label", group_keys=False)
+                .apply(lambda x: x.sample(min(len(x), int(limit_per_class)), random_state=42))
+                .reset_index(drop=True))
 
-    if df is None or df.empty:
-        raise ValueError("Dataset kosong.")
-
-    images = []
-    labels = []
-
-    for _, row in df.iterrows():
-
+    x_values, y_values = [], []
+    for _, row in work.iterrows():
         try:
-            image = tf.keras.utils.load_img(
-                row["path"],
-                target_size=(IMG_SIZE, IMG_SIZE)
-            )
-
-            image = tf.keras.utils.img_to_array(image)
-
-            images.append(image)
-            labels.append(row["label"])
-
+            with Image.open(row["path"]) as im:
+                image = im.convert("RGB").resize((int(img_size), int(img_size)))
+            if method != "Original":
+                image = preprocess_image(image, method)
+            arr = np.asarray(image, dtype=np.float32) / 255.0
+            x_values.append(arr)
+            y_values.append(CLASS_CODES.index(row["label"]))
         except Exception:
             continue
 
-    if len(images) == 0:
-        raise ValueError("Tidak ada gambar yang berhasil dibaca.")
+    if not x_values:
+        raise ValueError("Tidak ada citra valid untuk training. Periksa folder dataset/images.")
+    x = np.asarray(x_values, dtype=np.float32)
+    y = np.asarray(y_values, dtype=np.int64)
 
-    X = np.array(images, dtype=np.float32) / 255.0
+    counts = np.bincount(y, minlength=3)
+    if np.any(counts < 3):
+        raise ValueError(f"Minimal 3 gambar per kelas diperlukan. Jumlah MEL/NV/BKL: {counts.tolist()}")
 
-    encoder = LabelEncoder()
-    encoder.fit(CLASSES)
+    x_train, x_val, y_train, y_val = train_test_split(
+        x, y, test_size=0.2, random_state=42, stratify=y
+    )
 
-    y = encoder.transform(labels)
-
-    return X, y, encoder
-
-
-def build_model(num_classes=3):
-
-    model = models.Sequential([
-        layers.Input(shape=(IMG_SIZE, IMG_SIZE, 3)),
-
-        layers.Conv2D(
-            32, 3,
-            activation="relu",
-            padding="same"
-        ),
-        layers.BatchNormalization(),
-        layers.MaxPooling2D(),
-
-        layers.Conv2D(
-            64, 3,
-            activation="relu",
-            padding="same"
-        ),
-        layers.BatchNormalization(),
-        layers.MaxPooling2D(),
-
-        layers.Conv2D(
-            128, 3,
-            activation="relu",
-            padding="same"
-        ),
-        layers.BatchNormalization(),
-        layers.MaxPooling2D(),
-
-        layers.GlobalAveragePooling2D(),
-
-        layers.Dense(128, activation="relu"),
-        layers.Dropout(0.4),
-
-        layers.Dense(
-            num_classes,
-            activation="softmax"
-        )
+    model = tf.keras.Sequential([
+        tf.keras.layers.Input(shape=(int(img_size), int(img_size), 3)),
+        tf.keras.layers.Conv2D(32, 3, padding="same", activation="relu"),
+        tf.keras.layers.MaxPooling2D(),
+        tf.keras.layers.Conv2D(64, 3, padding="same", activation="relu"),
+        tf.keras.layers.MaxPooling2D(),
+        tf.keras.layers.Conv2D(128, 3, padding="same", activation="relu"),
+        tf.keras.layers.MaxPooling2D(),
+        tf.keras.layers.GlobalAveragePooling2D(),
+        tf.keras.layers.Dense(128, activation="relu"),
+        tf.keras.layers.Dropout(0.35),
+        tf.keras.layers.Dense(3, activation="softmax"),
     ])
-
-    model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
-        loss="sparse_categorical_crossentropy",
-        metrics=["accuracy"]
-    )
-
-    return model
-
-
-def train_model(df, epochs=10, batch_size=BATCH_SIZE):
-
-    X, y, encoder = prepare_data(df)
-
-    if len(X) < 6:
-        raise ValueError(
-            "Jumlah gambar terlalu sedikit untuk training dan validation. "
-            "Tambahkan dataset terlebih dahulu."
-        )
-
-    X_train, X_val, y_train, y_val = train_test_split(
-        X,
-        y,
-        test_size=0.2,
-        random_state=42,
-        stratify=y
-    )
-
-    augmentation = tf.keras.Sequential([
-        layers.RandomFlip("horizontal"),
-        layers.RandomRotation(0.08),
-        layers.RandomZoom(0.1),
-        layers.RandomContrast(0.1)
-    ])
-
-    model = build_model(
-        num_classes=len(encoder.classes_)
-    )
-
+    model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+    callbacks = [
+        tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=4, restore_best_weights=True)
+    ]
     history = model.fit(
-        augmentation(X_train, training=True),
-        y_train,
-        validation_data=(X_val, y_val),
-        epochs=epochs,
-        batch_size=batch_size,
-        verbose=1
+        x_train, y_train, validation_data=(x_val, y_val),
+        epochs=int(epochs), batch_size=int(batch_size), callbacks=callbacks, verbose=0
     )
-
-    return model, history, encoder
+    model.save(MODEL_PATH)
+    return model, history, (x_val, y_val), CLASS_CODES.copy()
