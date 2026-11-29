@@ -1,66 +1,54 @@
+"""Metadata dataset: label dari CSV Ground Truth + info teknis tiap file gambar."""
+
 from pathlib import Path
+
 import pandas as pd
 from PIL import Image
-from .dataset import PROJECT_ROOT, CLASS_CODES, CLASS_NAMES, find_ground_truth_csv, find_image_dir
 
-def build_metadata(csv_path=None, image_dir=None):
-    csv_path = Path(csv_path) if csv_path else find_ground_truth_csv()
-    image_dir = Path(image_dir) if image_dir else find_image_dir()
-    if csv_path is None or not csv_path.exists():
-        return pd.DataFrame(), "CSV Ground Truth tidak ditemukan."
+from modules.dataset import CLASS_NAMES, build_image_map, load_labels
 
-    source = pd.read_csv(csv_path)
-    id_col = next((c for c in ("image", "image_id", "image_name", "filename", "file_name")
-                   if c in source.columns), None)
-    if id_col is None:
-        return pd.DataFrame(), "Kolom ID gambar tidak ditemukan di CSV."
-    missing = [c for c in CLASS_CODES if c not in source.columns]
-    if missing:
-        return pd.DataFrame(), f"Kolom label tidak lengkap: {missing}"
 
-    image_map = {}
-    if image_dir.exists():
-        for p in image_dir.rglob("*"):
-            if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"}:
-                image_map[p.stem] = p
+def build_metadata():
+    """Return (DataFrame, error_message). error_message None jika berhasil."""
+    try:
+        labels = load_labels()
+    except Exception as exc:
+        return pd.DataFrame(), str(exc)
 
+    image_map = build_image_map()
     rows = []
-    for _, r in source.iterrows():
-        image_id = str(r[id_col]).strip()
-        active = []
-        for c in CLASS_CODES:
+
+    for _, item in labels.iterrows():
+        path = image_map.get(item["image_id"])
+        info = {
+            "image_id": item["image_id"],
+            "label": item["label"],
+            "class_name": CLASS_NAMES[item["label"]],
+            "source_csv": item["source"],
+            "image_available": False,
+            "format": None,
+            "width": None,
+            "height": None,
+            "aspect_ratio": None,
+            "size_kb": None,
+            "image_path": "",
+        }
+
+        if path is not None:
             try:
-                if float(r[c]) == 1:
-                    active.append(c)
-            except (TypeError, ValueError):
-                pass
-        if len(active) != 1:
-            continue
-        code = active[0]
-        path = image_map.get(image_id)
-        width = height = size_kb = None
-        fmt = None
-        valid = False
-        if path:
-            try:
-                with Image.open(path) as im:
-                    width, height = im.size
-                    fmt = im.format
-                    im.verify()
-                size_kb = round(path.stat().st_size / 1024, 2)
-                valid = True
+                with Image.open(path) as img:
+                    info["format"] = img.format
+                    info["width"], info["height"] = img.size
+                info["aspect_ratio"] = round(info["width"] / info["height"], 2)
+                info["size_kb"] = round(Path(path).stat().st_size / 1024, 1)
+                info["image_path"] = str(path)
+                info["image_available"] = True
             except Exception:
-                valid = False
-        rows.append({
-            "image_id": image_id,
-            "filename": path.name if path else f"{image_id}.jpg",
-            "label": code,
-            "class_name": CLASS_NAMES[code],
-            "image_path": str(path) if path else "",
-            "format": fmt,
-            "width": width,
-            "height": height,
-            "size_kb": size_kb,
-            "image_available": valid,
-        })
-    return pd.DataFrame(rows), None
+                pass
+
+        rows.append(info)
+
+    metadata = pd.DataFrame(rows)
+    if metadata.empty:
+        return metadata, "Metadata kosong: tidak ada baris dengan label MEL/NV/BKL."
+    return metadata, None
