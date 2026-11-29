@@ -1,640 +1,254 @@
 import streamlit as st
 import pandas as pd
-import numpy as np
 import matplotlib.pyplot as plt
-
 from PIL import Image
 
 from modules.dataset import (
-    load_dataset_index,
-    class_summary,
-    get_class_images,
-    get_image_by_id,
-    get_image_options
+    CLASS_CODES, IMAGE_DIR, CSV_PATH, load_dataset_index, class_summary, sample_image
 )
-
+from modules.metadata import build_metadata
 from modules.preprocessing import (
-    mean_filter,
-    median_filter,
-    gaussian_filter,
-    otsu_mask,
-    apply_segmentation,
-    enhance_image,
-    hair_removal,
-    grayscale_image
+    METHOD_DESCRIPTIONS, preprocess_image, remove_hair
 )
-
-from modules.training import train_model
+from modules.training import train_model, MODEL_PATH
 from modules.evaluation import evaluate_model
 
+st.set_page_config(page_title="DermaCNN | ISIC 2018", page_icon="🧬", layout="wide")
+st.markdown("""
+<style>
+.stApp{background:#111019;color:#f3efff}
+.block-container{padding-top:1.2rem}
+[data-testid='stSidebar']{background:#191521}
+h1,h2,h3{color:#f4efff}
+</style>
+""", unsafe_allow_html=True)
 
-# =========================================================
-# PAGE CONFIG
-# =========================================================
-
-st.set_page_config(
-    page_title="DermaCNN",
-    page_icon="🧬",
-    layout="wide"
-)
-
-
-# =========================================================
-# DATASET
-# =========================================================
-
-@st.cache_data
+@st.cache_data(show_spinner=False)
 def get_dataset():
-
-    df, error = load_dataset_index()
-
-    return df, error
-
+    return load_dataset_index()
 
 df, dataset_error = get_dataset()
+counts = class_summary(df)
 
+PAGES = [
+    "Home", "Dataset", "Metadata Dataset", "Filtering",
+    "Segmentation & Masking", "Enhancement", "Hair Removal",
+    "Grayscale", "Training (CNN)", "Evaluation"
+]
 
-# =========================================================
-# SIDEBAR
-# =========================================================
+def show_image(image, caption):
+    if image is not None:
+        st.image(image, caption=caption, use_container_width=True)
 
-st.sidebar.title("🧬 DermaCNN")
-st.sidebar.caption("Skin Lesion Classification | ISIC 2018")
-
-page = st.sidebar.radio(
-    "Navigasi",
-    [
-        "Home",
-        "Dataset",
-        "Filtering",
-        "Segmentation & Masking",
-        "Enhancement",
-        "Hair Removal",
-        "Grayscale",
-        "Training (CNN)",
-        "Evaluation"
-    ]
-)
-
-st.sidebar.divider()
-
-if df is not None and not df.empty:
-
-    st.sidebar.success(
-        f"Dataset terbaca: {len(df)} gambar"
-    )
-
-    summary = class_summary(df)
-
-    detected = sum(
-        1 for value in summary.values()
-        if value > 0
-    )
-
-    st.sidebar.caption(
-        f"Kelas terdeteksi: {detected}/3"
-    )
-
-else:
-
-    st.sidebar.warning("Dataset belum terbaca.")
-
-if st.sidebar.button("🔄 Refresh Dataset"):
-
-    st.cache_data.clear()
-    st.rerun()
-
-st.sidebar.divider()
-
-st.sidebar.caption(
-    "DermaCNN | Biomedical Deep Learning Project"
-)
-
-st.sidebar.caption(
-    "ISIC 2018 • MEL • NV • BKL"
-)
-
-
-# =========================================================
-# HELPER
-# =========================================================
-
-def choose_image(label):
-
-    subset = get_class_images(df, label)
-
+def choose_image():
+    if dataset_error or df.empty:
+        st.error(dataset_error or "Dataset kosong.")
+        return None, None
+    label = st.selectbox("Pilih kelas", CLASS_CODES)
+    subset = df[df["label"] == label]
     if subset.empty:
-        st.warning(f"Tidak ada gambar pada kelas {label}.")
+        st.warning(f"Belum ada gambar untuk kelas {label}.")
+        return None, None
+    idx = st.selectbox(
+        "Pilih gambar",
+        range(len(subset)),
+        format_func=lambda i: subset.iloc[i]["image_id"]
+    )
+    row = subset.iloc[idx]
+    try:
+        return Image.open(row["path"]).convert("RGB"), row
+    except Exception as exc:
+        st.error(f"Gambar gagal dibuka: {exc}")
         return None, None
 
-    options = get_image_options(df, label)
+def page_home():
+    st.title("🧬 DermaCNN")
+    st.subheader("Skin Lesion Classification | ISIC 2018")
+    st.write("Eksplorasi dataset, preprocessing citra, training CNN, dan evaluasi untuk kelas MEL, NV, dan BKL.")
+    if dataset_error:
+        st.warning(dataset_error)
+        st.info("Metadata CSV tetap dapat dilihat pada halaman Metadata Dataset. Untuk preprocessing dan CNN, file gambar harus tersedia.")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Gambar terbaca", len(df))
+    c2.metric("Kelas", sum(v > 0 for v in counts.values()))
+    c3.metric("MEL", counts["MEL"])
+    c4.metric("NV + BKL", counts["NV"] + counts["BKL"])
+    st.bar_chart(pd.DataFrame({"Jumlah": counts}))
+    st.caption(f"Folder gambar terdeteksi: {IMAGE_DIR}")
+    st.caption(f"Ground Truth CSV: {CSV_PATH if CSV_PATH else 'Tidak ditemukan'}")
 
-    selected = st.selectbox(
-        "Pilih gambar",
-        options,
-        key=f"image_{label}_{page}"
+def page_dataset():
+    st.title("📁 Dataset Explorer")
+    if df.empty:
+        st.warning(dataset_error or "Tidak ada gambar.")
+        return
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Total gambar", len(df))
+    c2.metric("MEL", counts["MEL"])
+    c3.metric("NV", counts["NV"])
+    c4.metric("BKL", counts["BKL"])
+    st.subheader("Distribusi kelas")
+    st.bar_chart(pd.DataFrame({"Jumlah": counts}))
+    cols = st.columns(3)
+    for col, code in zip(cols, CLASS_CODES):
+        img, image_id = sample_image(df, code)
+        with col:
+            st.markdown(f"**{code} — {image_id or 'Belum ada sampel'}**")
+            show_image(img, code)
+    st.dataframe(df, use_container_width=True)
+
+def page_metadata():
+    st.title("🗂️ Metadata Dataset")
+    metadata, error = build_metadata()
+    if error:
+        st.error(error)
+        return
+    st.caption("Metadata label berasal dari CSV Ground Truth. Informasi ukuran dan format hanya tersedia jika file gambar ditemukan.")
+    a, b, c, d = st.columns(4)
+    a.metric("Total metadata", len(metadata))
+    b.metric("MEL", int((metadata.label == "MEL").sum()))
+    c.metric("NV", int((metadata.label == "NV").sum()))
+    d.metric("BKL", int((metadata.label == "BKL").sum()))
+    if "image_available" in metadata:
+        st.metric("File gambar tersedia", int(metadata.image_available.sum()))
+    query = st.text_input("Cari Image ID")
+    filtered = metadata
+    if query:
+        filtered = filtered[filtered.image_id.str.contains(query, case=False, na=False)]
+    selected_classes = st.multiselect("Filter kelas", CLASS_CODES, default=CLASS_CODES)
+    filtered = filtered[filtered.label.isin(selected_classes)]
+    st.dataframe(filtered, use_container_width=True, hide_index=True)
+    st.download_button(
+        "Download metadata CSV",
+        filtered.to_csv(index=False).encode("utf-8"),
+        "dermacnn_metadata.csv",
+        "text/csv"
     )
 
-    image, actual_label = get_image_by_id(
-        df,
-        selected
-    )
+def page_preprocessing(method):
+    st.title(method)
+    st.write(METHOD_DESCRIPTIONS.get(method, "Pemrosesan citra."))
+    image, row = choose_image()
+    if image is None:
+        return
+    st.caption(f"Image ID: {row.image_id} • Class: {row.label}")
+    kwargs = {}
+    if method == "Filtering":
+        filter_type = st.selectbox("Jenis filter", ["Mean", "Median", "Gaussian"])
+        kernel = st.slider("Kernel size", 3, 15, 5, step=2)
+        kwargs.update(filter_type=filter_type, kernel=kernel)
+    elif method == "Enhancement":
+        kwargs["clip_limit"] = st.slider("Contrast limit", 1.0, 5.0, 2.0, 0.5)
+    elif method == "Hair Removal":
+        kwargs["kernel_size"] = st.slider("Black-hat kernel", 9, 31, 17, step=2)
+        kwargs["inpaint_radius"] = st.slider("Inpainting radius", 1, 7, 3)
+    result = preprocess_image(image, method, **kwargs)
 
-    return image, selected
+    if method == "Segmentation & Masking":
+        mask, segmented = result
+        a, b, c = st.columns(3)
+        with a: show_image(image, "Original")
+        with b: show_image(mask, "Mask — lesi putih, background hitam")
+        with c: show_image(segmented, "Segmented")
+    elif method == "Hair Removal":
+        blackhat, mask, cleaned = result
+        a, b, c, d = st.columns(4)
+        with a: show_image(image, "Original")
+        with b: show_image(blackhat, "Black Hat")
+        with c: show_image(mask, "Hair Mask")
+        with d: show_image(cleaned, "Hair Removed")
+    else:
+        a, b = st.columns(2)
+        with a: show_image(image, "Original")
+        with b: show_image(result, "Filtered" if method == "Filtering" else method)
 
+def page_training():
+    st.title("🧠 Training CNN")
+    st.write("Training menggunakan tiga kelas: MEL, NV, dan BKL.")
+    if dataset_error or df.empty:
+        st.error(dataset_error or "Dataset gambar kosong.")
+        return
+    with st.form("training_config"):
+        method = st.selectbox("Preprocessing", ["Original", "Filtering", "Enhancement", "Grayscale"])
+        epochs = st.slider("Epoch", 1, 30, 8)
+        batch_size = st.selectbox("Batch size", [8, 16, 32], index=1)
+        image_size = st.selectbox("Image size", [96, 128, 160, 224], index=1)
+        limit = st.number_input("Maksimum gambar per kelas (0 = semua)", 0, 5000, 300, 50)
+        start = st.form_submit_button("🚀 Mulai Training", type="primary")
+    if start:
+        try:
+            with st.spinner("Training CNN berjalan..."):
+                model, history, val_data, class_names = train_model(
+                    df, method, epochs, batch_size, image_size, int(limit)
+                )
+            st.session_state["last_model"] = model
+            st.session_state["val_data"] = val_data
+            st.session_state["class_names"] = class_names
+            st.success(f"Training selesai. Model tersimpan di {MODEL_PATH}")
+            hist = pd.DataFrame(history.history)
+            if {"accuracy", "val_accuracy"}.issubset(hist.columns):
+                st.line_chart(hist[["accuracy", "val_accuracy"]])
+            if {"loss", "val_loss"}.issubset(hist.columns):
+                st.line_chart(hist[["loss", "val_loss"]])
+        except Exception as exc:
+            st.exception(exc)
 
-def show_image(image, title):
+def page_evaluation():
+    st.title("📊 Evaluation")
+    if "last_model" not in st.session_state or "val_data" not in st.session_state:
+        st.info("Jalankan Training terlebih dahulu pada sesi aplikasi ini.")
+        return
+    try:
+        x_val, y_val = st.session_state["val_data"]
+        names = st.session_state["class_names"]
+        result = evaluate_model(st.session_state["last_model"], x_val, y_val, names)
+        a, b, c, d = st.columns(4)
+        a.metric("Accuracy", f"{result['accuracy']*100:.2f}%")
+        b.metric("Precision", f"{result['precision']*100:.2f}%")
+        c.metric("Recall", f"{result['recall']*100:.2f}%")
+        d.metric("F1-score", f"{result['f1']*100:.2f}%")
+        report = pd.DataFrame(result["report"]).T
+        st.subheader("Classification Report")
+        st.dataframe(report, use_container_width=True)
+        st.subheader("Confusion Matrix")
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.imshow(result["confusion_matrix"])
+        ax.set_xticks(range(len(names)), names)
+        ax.set_yticks(range(len(names)), names)
+        ax.set_xlabel("Predicted")
+        ax.set_ylabel("Actual")
+        for i in range(len(names)):
+            for j in range(len(names)):
+                ax.text(j, i, result["confusion_matrix"][i, j], ha="center", va="center")
+        st.pyplot(fig)
+        st.download_button("Download report CSV", report.to_csv().encode("utf-8"),
+                           "classification_report.csv", "text/csv")
+    except Exception as exc:
+        st.exception(exc)
 
-    st.subheader(title)
-
-    st.image(
-        image,
-        use_container_width=True
-    )
-
-
-def plot_distribution(summary):
-
-    fig, ax = plt.subplots(figsize=(8, 4))
-
-    labels = list(summary.keys())
-    values = list(summary.values())
-
-    ax.bar(labels, values)
-
-    ax.set_title("Distribusi Dataset")
-    ax.set_xlabel("Kelas")
-    ax.set_ylabel("Jumlah Gambar")
-
-    st.pyplot(fig)
-
-    plt.close(fig)
-
-
-# =========================================================
-# HOME
-# =========================================================
+page = st.sidebar.radio("Navigasi", PAGES)
+st.sidebar.divider()
+st.sidebar.markdown("### Dataset Status")
+if dataset_error:
+    st.sidebar.warning("Dataset belum lengkap")
+    st.sidebar.caption(dataset_error)
+else:
+    st.sidebar.success(f"{len(df):,} gambar terbaca")
+    st.sidebar.caption(f"Kelas: {df.label.nunique()} / 3")
+if st.sidebar.button("🔄 Refresh Dataset"):
+    get_dataset.clear()
+    st.rerun()
+st.sidebar.caption("DermaCNN • ISIC 2018 • MEL / NV / BKL")
 
 if page == "Home":
-
-    st.title("🧬 DermaCNN")
-
-    st.markdown(
-        """
-        ### Skin Lesion Classification
-
-        Aplikasi preprocessing dan klasifikasi citra dermoskopi
-        berbasis Deep Learning.
-
-        Dataset terdiri dari tiga kelas:
-
-        - **MEL** — Melanoma
-        - **NV** — Melanocytic Nevi
-        - **BKL** — Benign Keratosis
-
-        """
-    )
-
-    if df is not None and not df.empty:
-
-        summary = class_summary(df)
-
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric(
-            "Total Gambar",
-            len(df)
-        )
-
-        col2.metric(
-            "Jumlah Kelas",
-            len([x for x in summary.values() if x > 0])
-        )
-
-        col3.metric(
-            "Kategori",
-            "MEL • NV • BKL"
-        )
-
-        st.subheader("Distribusi Dataset")
-
-        plot_distribution(summary)
-
-    else:
-
-        st.error(dataset_error)
-
-
-# =========================================================
-# DATASET
-# =========================================================
-
+    page_home()
 elif page == "Dataset":
-
-    st.title("📁 Dataset Explorer")
-
-    if df.empty:
-
-        st.warning(dataset_error)
-
-    else:
-
-        summary = class_summary(df)
-
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric("Total Gambar", len(df))
-
-        col2.metric(
-            "Jumlah Kelas",
-            sum(value > 0 for value in summary.values())
-        )
-
-        col3.metric(
-            "Kelas",
-            "MEL • NV • BKL"
-        )
-
-        st.subheader("Distribusi Dataset")
-
-        plot_distribution(summary)
-
-        st.subheader("Contoh Gambar per Kelas")
-
-        cols = st.columns(3)
-
-        for i, label in enumerate(["MEL", "NV", "BKL"]):
-
-            with cols[i]:
-
-                st.markdown(f"**{label}**")
-
-                image, image_id = sample_image(
-                    df, label
-                ) if False else (None, None)
-
-                subset = get_class_images(df, label)
-
-                if not subset.empty:
-
-                    first = subset.iloc[0]
-
-                    try:
-
-                        img = Image.open(
-                            first["path"]
-                        ).convert("RGB")
-
-                        st.image(
-                            img,
-                            use_container_width=True
-                        )
-
-                        st.caption(first["image_id"])
-
-                    except Exception:
-
-                        st.warning("Gambar gagal dibaca.")
-
-                else:
-
-                    st.info("Belum ada gambar.")
-
-
-# =========================================================
-# FILTERING
-# =========================================================
-
-elif page == "Filtering":
-
-    st.title("🔧 Image Filtering")
-
-    st.write(
-        "Filtering digunakan untuk mengurangi noise "
-        "pada citra dermoskopi."
-    )
-
-    label = st.selectbox(
-        "Pilih kelas",
-        ["MEL", "NV", "BKL"]
-    )
-
-    image, image_id = choose_image(label)
-
-    if image is not None:
-
-        method = st.selectbox(
-            "Metode filtering",
-            [
-                "Mean Filter",
-                "Median Filter",
-                "Gaussian Filter"
-            ]
-        )
-
-        kernel_size = st.slider(
-            "Kernel size",
-            min_value=3,
-            max_value=15,
-            step=2,
-            value=5
-        )
-
-        if method == "Mean Filter":
-
-            processed = mean_filter(
-                image,
-                kernel_size
-            )
-
-        elif method == "Median Filter":
-
-            processed = median_filter(
-                image,
-                kernel_size
-            )
-
-        else:
-
-            processed = gaussian_filter(
-                image,
-                kernel_size
-            )
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            show_image(image, "Original")
-
-        with col2:
-            show_image(processed, method)
-
-
-# =========================================================
-# SEGMENTATION & MASKING
-# =========================================================
-
-elif page == "Segmentation & Masking":
-
-    st.title("🔬 Segmentation & Masking")
-
-    st.write(
-        "Mask lesi dibuat menggunakan Otsu Thresholding "
-        "dan operasi morfologi untuk membersihkan noise."
-    )
-
-    label = st.selectbox(
-        "Pilih kelas",
-        ["MEL", "NV", "BKL"]
-    )
-
-    image, image_id = choose_image(label)
-
-    if image is not None:
-
-        mask = otsu_mask(image)
-
-        segmented = apply_segmentation(
-            image,
-            mask
-        )
-
-        col1, col2, col3 = st.columns(3)
-
-        with col1:
-            show_image(image, "Original")
-
-        with col2:
-            show_image(mask, "Mask (Otsu)")
-
-        with col3:
-            show_image(segmented, "Segmented")
-
-
-# =========================================================
-# ENHANCEMENT
-# =========================================================
-
-elif page == "Enhancement":
-
-    st.title("✨ Image Enhancement")
-
-    st.write(
-        "Enhancement meningkatkan kontras lokal "
-        untuk membantu visualisasi lesi."
-    )
-
-    label = st.selectbox(
-        "Pilih kelas",
-        ["MEL", "NV", "BKL"]
-    )
-
-    image, image_id = choose_image(label)
-
-    if image is not None:
-
-        clip_limit = st.slider(
-            "CLAHE Clip Limit",
-            1.0,
-            5.0,
-            2.0
-        )
-
-        processed = enhance_image(
-            image,
-            clip_limit=clip_limit
-        )
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            show_image(image, "Original")
-
-        with col2:
-            show_image(processed, "Enhanced")
-
-
-# =========================================================
-# HAIR REMOVAL
-# =========================================================
-
-elif page == "Hair Removal":
-
-    st.title("🧹 Hair Removal")
-
-    st.write(
-        "Mengurangi rambut pada citra dermoskopi "
-        menggunakan Black-hat Morphology dan Inpainting."
-    )
-
-    label = st.selectbox(
-        "Pilih kelas",
-        ["MEL", "NV", "BKL"]
-    )
-
-    image, image_id = choose_image(label)
-
-    if image is not None:
-
-        processed = hair_removal(image)
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            show_image(image, "Original")
-
-        with col2:
-            show_image(processed, "Hair Removed")
-
-
-# =========================================================
-# GRAYSCALE
-# =========================================================
-
-elif page == "Grayscale":
-
-    st.title("⚫ Grayscale")
-
-    label = st.selectbox(
-        "Pilih kelas",
-        ["MEL", "NV", "BKL"]
-    )
-
-    image, image_id = choose_image(label)
-
-    if image is not None:
-
-        processed = grayscale_image(image)
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            show_image(image, "Original")
-
-        with col2:
-            show_image(processed, "Grayscale")
-
-
-# =========================================================
-# TRAINING
-# =========================================================
-
+    page_dataset()
+elif page == "Metadata Dataset":
+    page_metadata()
+elif page in METHOD_DESCRIPTIONS:
+    page_preprocessing(page)
 elif page == "Training (CNN)":
-
-    st.title("🧠 Training CNN")
-
-    st.write(
-        "Model CNN digunakan untuk klasifikasi "
-        "citra lesi kulit ke dalam tiga kategori."
-    )
-
-    if df.empty:
-
-        st.warning("Dataset kosong.")
-
-    else:
-
-        summary = class_summary(df)
-
-        st.subheader("Distribusi Dataset")
-
-        st.dataframe(
-            pd.DataFrame({
-                "Label": list(summary.keys()),
-                "Jumlah Gambar": list(summary.values())
-            }),
-            use_container_width=True
-        )
-
-        st.warning(
-            "Training memerlukan jumlah gambar yang memadai "
-            "pada setiap kelas. Dataset yang terlalu sedikit "
-            "tidak dapat menghasilkan evaluasi yang valid."
-        )
-
-        epochs = st.slider(
-            "Epoch",
-            min_value=1,
-            max_value=50,
-            value=10
-        )
-
-        if st.button("🚀 Mulai Training"):
-
-            try:
-
-                with st.spinner("Training CNN berlangsung..."):
-
-                    model, history, encoder = train_model(
-                        df,
-                        epochs=epochs
-                    )
-
-                st.session_state["model"] = model
-                st.session_state["history"] = history
-                st.session_state["encoder"] = encoder
-
-                st.success("Training selesai.")
-
-                history_df = pd.DataFrame(
-                    history.history
-                )
-
-                st.line_chart(
-                    history_df[["accuracy", "val_accuracy"]]
-                )
-
-                st.line_chart(
-                    history_df[["loss", "val_loss"]]
-                )
-
-            except Exception as e:
-
-                st.error(
-                    f"Training gagal: {e}"
-                )
-
-
-# =========================================================
-# EVALUATION
-# =========================================================
-
+    page_training()
 elif page == "Evaluation":
-
-    st.title("📊 Evaluation")
-
-    summary = class_summary(df)
-
-    if df.empty:
-
-        st.warning("Dataset kosong.")
-
-    else:
-
-        st.subheader("Distribusi Dataset")
-
-        plot_distribution(summary)
-
-        st.warning(
-            "Evaluasi model membutuhkan dataset yang cukup "
-            "dan data test terpisah dari data training. "
-            "Dengan hanya beberapa gambar, hasil evaluasi "
-            "tidak merepresentasikan performa model sebenarnya."
-        )
-
-        if "model" not in st.session_state:
-
-            st.info(
-                "Silakan lakukan training terlebih dahulu."
-            )
-
-        else:
-
-            st.success(
-                "Model training tersedia pada session ini."
-            )
-
-            st.info(
-                "Gunakan data test terpisah untuk evaluasi "
-                "yang valid."
-            )
+    page_evaluation()
