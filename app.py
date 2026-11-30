@@ -1,10 +1,6 @@
-# ============================================================
-# DermaCNN | ISIC 2018 - MEL, NV, BKL
-# Dataset paths are detected automatically. No manual path inputs.
-# ============================================================
-import os, glob, random, warnings
+"""DermaCNN - preprocessing, CNN training, and evaluation without metadata/GT CSV."""
 from pathlib import Path
-
+import re
 import streamlit as st
 import numpy as np
 import pandas as pd
@@ -13,587 +9,361 @@ import matplotlib.pyplot as plt
 
 try:
     import cv2
-except Exception:
+except ImportError:
     cv2 = None
 
-st.set_page_config(page_title="DermaCNN | ISIC 2018", page_icon="🧬", layout="wide")
+st.set_page_config(page_title="DermaCNN", page_icon="🧬", layout="wide")
 
-# ---------------------------- CONFIG ----------------------------
-TARGET_CLASSES = ["MEL", "NV", "BKL"]
-CLASS_NAMES = {"MEL": "Melanoma", "NV": "Melanocytic Nevus", "BKL": "Benign Keratosis"}
-
-# app.py is expected in D:\DSC FP\Streamlit. Dataset is one folder above it.
-APP_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = APP_DIR.parent
-IMAGE_DIR_CANDIDATES = [
-    PROJECT_ROOT / "ISIC2018_Task3_Training_Input",
-    APP_DIR / "ISIC2018_Task3_Training_Input",
-    APP_DIR / "dataset" / "images",
-    APP_DIR / "dataset" / "ISIC2018_Task3_Training_Input",
-    Path(r"D:\DSC FP\ISIC2018_Task3_Training_Input"),
-]
-GT_DIR_CANDIDATES = [
-    PROJECT_ROOT / "ISIC2018_Task3_Training_GroundTruth",
-    APP_DIR / "ISIC2018_Task3_Training_GroundTruth",
-    APP_DIR / "dataset" / "ISIC2018_Task3_Training_GroundTruth",
-    Path(r"D:\DSC FP\ISIC2018_Task3_Training_GroundTruth"),
-]
+CLASS_ORDER = ["MEL", "NV", "BKL"]
+CLASS_NAMES = {"MEL": "Melanoma", "NV": "Melanocytic Nevus", "BKL": "Benign Keratosis-like Lesion"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "site-packages"}
+ROOT = Path(__file__).resolve().parent
 
-# ----------------------- AUTO PATH DETECTION --------------------
-def detect_image_folder():
-    for folder in IMAGE_DIR_CANDIDATES:
-        if folder.is_dir():
-            found = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
-            if found:
-                return folder
-    return None
-
-
-def detect_groundtruth_csv():
-    for folder in GT_DIR_CANDIDATES:
-        if folder.is_file() and folder.suffix.lower() == ".csv":
-            return folder
-        if folder.is_dir():
-            csvs = list(folder.glob("*.csv")) + list(folder.glob("**/*.csv"))
-            csvs = list(dict.fromkeys(csvs))
-            # Prefer the official Training GroundTruth CSV, not supplement/grouping files.
-            preferred = [p for p in csvs if "groundtruth" in p.name.lower() and "supplement" not in p.name.lower() and "group" not in p.name.lower()]
-            if preferred:
-                return preferred[0]
-            if csvs:
-                return csvs[0]
-    # Also check common CSV directly in project root
-    for root in [PROJECT_ROOT, APP_DIR]:
-        if root.exists():
-            candidates = list(root.glob("*Training*GroundTruth*.csv"))
-            candidates = [p for p in candidates if "supplement" not in p.name.lower() and "group" not in p.name.lower()]
-            if candidates:
-                return candidates[0]
+# --------------------------- Dataset discovery (no CSV/metadata) ---------------------------
+def infer_label(path: Path):
+    """Infer labels only from class folder names or explicit filename prefixes."""
+    parts = [p.upper() for p in path.parts]
+    for code in CLASS_ORDER:
+        if code in parts:
+            return code
+    stem = path.stem.upper()
+    m = re.match(r"^(MEL|NV|BKL)[_-]", stem)
+    if m:
+        return m.group(1)
     return None
 
 
 @st.cache_data(show_spinner=False)
-def list_images(folder_string):
-    if not folder_string or not Path(folder_string).is_dir():
-        return []
-    return sorted([p for p in Path(folder_string).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS])
+def scan_dataset():
+    found = []
+    roots = [ROOT, ROOT.parent]
+    seen = set()
+    for root in roots:
+        if not root.exists():
+            continue
+        try:
+            for p in root.rglob("*"):
+                if any(part in SKIP_DIRS for part in p.parts):
+                    continue
+                if not p.is_file() or p.suffix.lower() not in IMAGE_EXTENSIONS:
+                    continue
+                resolved = str(p.resolve())
+                if resolved in seen:
+                    continue
+                seen.add(resolved)
+                label = infer_label(p)
+                found.append({"image_id": p.stem, "path": resolved, "label": label, "class_name": CLASS_NAMES.get(label, "Unlabeled")})
+        except OSError:
+            continue
+    return pd.DataFrame(found, columns=["image_id", "path", "label", "class_name"])
 
 
 
-@st.cache_data(show_spinner=False)
-def read_groundtruth(csv_string):
-    if not csv_string or not Path(csv_string).is_file():
-        return None
-    try:
-        return pd.read_csv(csv_string)
-    except Exception:
-        return None
+def read_rgb(path):
+    with Image.open(path) as im:
+        return np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
 
 
-
-def normalize_id(value):
-    value = str(value).strip()
-    return Path(value).stem
-
-
-
-def make_dataset(image_folder, csv_file):
-    files = list_images(str(image_folder) if image_folder else "")
-    gt = read_groundtruth(str(csv_file) if csv_file else "")
-    if not files or gt is None or gt.empty:
-        return pd.DataFrame(columns=["image_id", "path", "label"]), files, gt
-
-    # Normalize headers; official ISIC CSV usually has image + MEL/NV/BKL columns.
-    gt.columns = [str(c).strip() for c in gt.columns]
-    lower_map = {str(c).lower(): c for c in gt.columns}
-    label_cols = [lower_map[c.lower()] for c in TARGET_CLASSES if c.lower() in lower_map]
-    if not label_cols:
-        return pd.DataFrame(columns=["image_id", "path", "label"]), files, gt
-
-    id_col = None
-    for candidate in ["image", "image_id", "filename", "file", "name"]:
-        if candidate in lower_map:
-            id_col = lower_map[candidate]
-            break
-    if id_col is None:
-        id_col = gt.columns[0]
-
-    work = gt[[id_col] + label_cols].copy()
-    work[label_cols] = work[label_cols].apply(pd.to_numeric, errors="coerce").fillna(0)
-    # Accept only rows with exactly one positive target label (avoid all-zero rows
-    # being silently classified as MEL by idxmax).
-    positive = work[label_cols].eq(1)
-    valid_rows = positive.sum(axis=1) == 1
-    work = work.loc[valid_rows].copy()
-    work["label"] = positive.loc[valid_rows].idxmax(axis=1).map(lambda c: str(c).upper())
-    work["image_id"] = work[id_col].astype(str).map(normalize_id)
-
-    image_map = {p.stem: str(p) for p in files}
-    rows = []
-    for row in work.itertuples(index=False):
-        image_id = getattr(row, "image_id")
-        label = getattr(row, "label")
-        if image_id in image_map and label in TARGET_CLASSES:
-            rows.append({"image_id": image_id, "path": image_map[image_id], "label": label})
-    # If a malformed CSV has duplicate IDs, retain one row per image.
-    dataset = pd.DataFrame(rows).drop_duplicates("image_id") if rows else pd.DataFrame(columns=["image_id", "path", "label"])
-    return dataset, files, gt
+def rgb(image):
+    if isinstance(image, Image.Image):
+        return np.asarray(ImageOps.exif_transpose(image).convert("RGB"))
+    arr = np.asarray(image)
+    if arr.ndim == 2:
+        arr = np.repeat(arr[:, :, None], 3, axis=2)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        arr = arr[:, :, :3]
+    if arr.dtype != np.uint8:
+        if arr.max(initial=0) <= 1:
+            arr = arr * 255
+        arr = np.clip(arr, 0, 255).astype(np.uint8)
+    return np.ascontiguousarray(arr)
 
 
-
-def load_rgb(path):
-    with Image.open(path) as img:
-        return ImageOps.exif_transpose(img).convert("RGB")
-
-
-def pil_to_np(img):
-    return np.asarray(img.convert("RGB"))
+def odd(k):
+    k = max(3, int(k))
+    return k if k % 2 else k + 1
 
 
-def apply_filter(arr, method, kernel):
+def filter_image(img, method, kernel=5):
+    arr = rgb(img)
     if cv2 is None:
         return arr
-    kernel = max(3, int(kernel))
-    if kernel % 2 == 0:
-        kernel += 1
-    if method == "Median":
-        return cv2.medianBlur(arr, kernel)
-    if method == "Gaussian":
-        return cv2.GaussianBlur(arr, (kernel, kernel), 0)
-    if method == "Bilateral":
-        return cv2.bilateralFilter(arr, kernel, 50, 50)
+    k = odd(kernel)
+    if method == "Mean": return cv2.blur(arr, (k, k))
+    if method == "Median": return cv2.medianBlur(arr, k)
+    if method == "Gaussian": return cv2.GaussianBlur(arr, (k, k), 0)
+    if method == "Bilateral": return cv2.bilateralFilter(arr, k, 60, 60)
     return arr
 
 
-def segmentation(arr, threshold_mode="Otsu"):
-    """Segmentasikan area lesi secara konservatif, fokus pada pusat lesi.
-
-    Return mask biner (lesi=255, background=0). Rambut panjang/tipis ditekan
-    dengan morphology dan komponen yang terlalu memanjang tidak diprioritaskan.
-    """
-    rgb = np.asarray(arr, dtype=np.uint8)
-    h, w = rgb.shape[:2]
+# --------------------------- Lesion segmentation ---------------------------
+def segmentation(img, sensitivity=55, min_area_ratio=0.01):
+    """Approximate lesion mask. Returns mask, RGB image with red contour, masked RGB."""
+    arr = rgb(img)
+    h, w = arr.shape[:2]
     if cv2 is None:
-        return np.full((h, w), 255, dtype=np.uint8)
-
-    # Working resolution keeps morphology stable and fast.
-    scale = min(1.0, 512.0 / max(h, w))
-    small = cv2.resize(rgb, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA) if scale < 1 else rgb.copy()
+        return np.zeros((h, w), np.uint8), arr.copy(), arr.copy()
+    scale = min(1.0, 520.0 / max(h, w))
+    small = cv2.resize(arr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA) if scale < 1 else arr.copy()
     sh, sw = small.shape[:2]
-    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
     lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB)
-    l_channel = lab[:, :, 0]
-    smooth = cv2.GaussianBlur(l_channel, (5, 5), 0)
-
-    # Use a central ROI, avoiding image-edge artifacts and stray hairs.
-    margin_x, margin_y = int(sw * 0.08), int(sh * 0.08)
-    roi = np.zeros((sh, sw), dtype=np.uint8)
-    roi[margin_y:sh-margin_y, margin_x:sw-margin_x] = 255
-    if threshold_mode == "Otsu":
-        vals = smooth[roi > 0]
-        if vals.size:
-            otsu_threshold, _ = cv2.threshold(vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        else:
-            otsu_threshold = int(np.median(smooth))
-        # Lesion may be darker OR more chromatically distinct; combine dark-L threshold
-        # with a central color-distance cue, then retain the central candidate.
-        dark_candidate = (smooth < otsu_threshold).astype(np.uint8) * 255
-        # Adaptive threshold complements global Otsu for uneven illumination.
-        adaptive = cv2.adaptiveThreshold(smooth, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 5)
-        candidate = cv2.bitwise_or(dark_candidate, adaptive)
-    else:
-        threshold = int(threshold_mode)
-        candidate = (smooth < threshold).astype(np.uint8) * 255
-
+    hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
+    L, A, B = cv2.split(lab)
+    # Smooth while retaining boundary
+    Ls = cv2.GaussianBlur(L, (5, 5), 0)
+    As = cv2.GaussianBlur(A, (5, 5), 0)
+    Bs = cv2.GaussianBlur(B, (5, 5), 0)
+    # Dark and chromatic cues. Hair suppression by excluding very thin elongated components later.
+    dark_cut = np.percentile(Ls, max(30, min(70, sensitivity)))
+    dark = Ls < dark_cut
+    chroma_dist = np.sqrt((As.astype(np.float32)-np.median(As))**2 + (Bs.astype(np.float32)-np.median(Bs))**2)
+    chroma = chroma_dist > np.percentile(chroma_dist, max(70, min(96, sensitivity + 25)))
+    adaptive = cv2.adaptiveThreshold(Ls, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 3) > 0
+    candidate = ((dark & (chroma | adaptive)) | (chroma & adaptive)).astype(np.uint8) * 255
+    # Avoid edge/vignette, but do not force lesion to be centered.
+    roi = np.zeros((sh, sw), np.uint8)
+    mx, my = max(2, int(sw * .025)), max(2, int(sh * .025))
+    roi[my:sh-my, mx:sw-mx] = 255
     candidate = cv2.bitwise_and(candidate, roi)
-    # Remove thin elongated structures (hair) and clean small noise.
-    candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-    candidate = cv2.morphologyEx(candidate, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    # Morphology helps connect lesion region and suppress hair filaments.
+    close_k = max(5, odd(min(sh, sw) * .045))
+    open_k = max(3, odd(min(sh, sw) * .012))
+    candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k)), iterations=2)
+    candidate = cv2.morphologyEx(candidate, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_k, open_k)))
     candidate = cv2.medianBlur(candidate, 5)
-
-
-    # Choose component near the center; penalize narrow/elongated components.
     n, labels, stats, centers = cv2.connectedComponentsWithStats(candidate, 8)
-    center = np.array([sw / 2.0, sh / 2.0])
-    diagonal = max(np.hypot(sw, sh), 1.0)
-    best_id, best_score = 0, -1.0
+    center = np.array([sw/2, sh/2]); diagonal = max(1.0, float(np.hypot(sw, sh)))
+    chosen, score_best = 0, -1
     for i in range(1, n):
         x, y, cw, ch, area = stats[i]
-        if area < max(30, 0.002 * sh * sw):
+        if area < max(30, int(min_area_ratio * sh * sw)):
+            continue
+        elong = max(cw, ch) / max(1, min(cw, ch))
+        # Reject hair-like narrow components
+        if elong > 7 and area / max(cw, ch) < 4:
             continue
         dist = np.linalg.norm(centers[i] - center) / diagonal
-        elongation = max(cw, ch) / max(1, min(cw, ch))
-        score = area * (1.0 - min(dist, 1.0)) / (1.0 + max(0.0, elongation - 3.0) * 0.15)
-        if score > best_score:
-            best_score, best_id = score, i
-
-    mask = np.zeros((sh, sw), dtype=np.uint8)
-    if best_id:
-        mask[labels == best_id] = 255
-        # Smooth outline without over-expanding into surrounding skin.
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
-        mask = cv2.GaussianBlur(mask, (5, 5), 0)
-        _, mask = cv2.threshold(mask, 127, 255, cv2.THRESH_BINARY)
-    if scale < 1:
-        mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
-    return mask
-
-
-def clahe_enhance(arr, clip_limit=2.0, grid=8):
-    if cv2 is None:
-        return arr
-    lab = cv2.cvtColor(arr, cv2.COLOR_RGB2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=float(clip_limit), tileGridSize=(int(grid), int(grid)))
-    l = clahe.apply(l)
-    return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2RGB)
+        score = area * (1 - min(float(dist), .8)) / (1 + max(0, elong - 3) * .2)
+        if score > score_best:
+            chosen, score_best = i, score
+    mask_s = np.zeros((sh, sw), np.uint8)
+    if chosen:
+        mask_s[labels == chosen] = 255
+        mask_s = cv2.morphologyEx(mask_s, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        mask_s = cv2.GaussianBlur(mask_s, (5, 5), 0)
+        mask_s = cv2.threshold(mask_s, 127, 255, cv2.THRESH_BINARY)[1]
+    mask = cv2.resize(mask_s, (w, h), interpolation=cv2.INTER_NEAREST) if scale < 1 else mask_s
+    overlay = arr.copy()
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if contours:
+        cv2.drawContours(overlay, contours, -1, (255, 0, 0), max(2, int(min(h, w)/250)))
+    masked = cv2.bitwise_and(arr, arr, mask=mask)
+    return mask, overlay, masked
 
 
-def remove_hair(arr, strength=17):
-    if cv2 is None:
-        return arr
-    k = max(3, int(strength))
-    if k % 2 == 0:
-        k += 1
+def enhance(img, clip=2.0, grid=8):
+    arr = rgb(img)
+    if cv2 is None: return arr
+    lab = cv2.cvtColor(arr, cv2.COLOR_RGB2LAB); l, a, b = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=float(clip), tileGridSize=(int(grid), int(grid)))
+    return cv2.cvtColor(cv2.merge((clahe.apply(l), a, b)), cv2.COLOR_LAB2RGB)
+
+
+def hair_removal(img, kernel_size=17, threshold=12):
+    arr = rgb(img)
+    if cv2 is None: return arr, np.zeros(arr.shape[:2], np.uint8)
     gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
-    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
-    _, mask = cv2.threshold(blackhat, 10, 255, cv2.THRESH_BINARY)
-    return cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA)
-
-
-def to_gray(arr):
-    if cv2 is not None:
-        return cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-    return np.asarray(Image.fromarray(arr).convert("L"))
-
-
-def plot_image(arr, title, cmap=None):
-    fig, ax = plt.subplots(figsize=(5, 4))
-    ax.imshow(arr, cmap=cmap)
-    ax.set_title(title)
-    ax.axis("off")
-    st.pyplot(fig, clear_figure=True)
-    plt.close(fig)
+    k = odd(kernel_size)
+    bh = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
+    raw = cv2.threshold(bh, int(threshold), 255, cv2.THRESH_BINARY)[1]
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(raw, 8)
+    mask = np.zeros_like(raw)
+    for i in range(1, n):
+        cw, ch, area = stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT], stats[i, cv2.CC_STAT_AREA]
+        length = max(cw, ch); ratio = length / max(1, min(cw, ch))
+        if length >= max(15, int(.035 * max(arr.shape[:2]))) and ratio >= 2.5 and area / max(1, length) <= 8:
+            mask[labels == i] = 255
+    mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    return cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA), mask
 
 
 
-def dataset_status(dataset, all_files, image_dir, gt_csv):
-    st.sidebar.markdown("### Dataset Status")
-    st.sidebar.caption(f"Input: {image_dir if image_dir else 'Folder gambar tidak ditemukan'}")
-    st.sidebar.caption(f"Ground Truth: {gt_csv if gt_csv else 'CSV tidak ditemukan'}")
-    if len(dataset):
-        st.sidebar.success(f"{len(dataset):,} gambar berlabel terbaca")
-        for cls in TARGET_CLASSES:
-            st.sidebar.caption(f"{cls}: {int((dataset.label == cls).sum()):,}")
-    else:
-        st.sidebar.error("Dataset belum terbaca. Cek folder dan file Ground Truth.")
+def gray(img):
+    arr = rgb(img)
+    if cv2 is None: return np.asarray(Image.fromarray(arr).convert("L"))
+    return cv2.cvtColor(cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
 
-# --------------------------- SIDEBAR ---------------------------
-st.sidebar.markdown("# 🧬 DermaCNN")
-st.sidebar.caption("Skin Lesion Classification | ISIC 2018")
-page = st.sidebar.radio("Navigasi", ["Home", "Dataset", "Filtering", "Segmentation & Masking", "Enhancement", "Hair Removal", "Grayscale", "Training (CNN)", "Evaluation"])
+
+
+# --------------------------- CNN Training/Evaluation ---------------------------
+def build_cnn(image_size=160, num_classes=3):
+    import tensorflow as tf
+    from tensorflow.keras import layers, models
+    inp = layers.Input(shape=(image_size, image_size, 3))
+    x = layers.Rescaling(1./255)(inp)
+    for filters in (32, 64, 128):
+        x = layers.Conv2D(filters, 3, padding="same", activation="relu")(x)
+        x = layers.BatchNormalization()(x)
+        x = layers.MaxPooling2D()(x)
+    x = layers.Conv2D(192, 3, padding="same", activation="relu")(x)
+    x = layers.GlobalAveragePooling2D()(x)
+    x = layers.Dense(128, activation="relu")(x)
+    x = layers.Dropout(.4)(x)
+    out = layers.Dense(num_classes, activation="softmax")(x)
+    model = models.Model(inp, out)
+    model.compile(optimizer=tf.keras.optimizers.Adam(1e-3), loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+    return model
+
+
+def make_tf_datasets(df, image_size, batch_size, val_fraction=.2):
+    import tensorflow as tf
+    from sklearn.model_selection import train_test_split
+    data = df[df.label.isin(CLASS_ORDER)].copy()
+    counts = data.label.value_counts()
+    data = data[data.label.isin(counts[counts >= 5].index)]
+    counts = data.label.value_counts()
+    if data.label.nunique() < 2 or len(data) < 15 or counts.min() < 5:
+        raise ValueError("Training membutuhkan minimal 2 kelas, dengan setidaknya 5 gambar per kelas agar train/validation split stabil. Label harus berasal dari folder kelas atau prefix MEL_/NV_/BKL_.")
+    data["y"] = data.label.map({c:i for i,c in enumerate(CLASS_ORDER)}).astype(int)
+    stratify = data.label if data.label.value_counts().min() >= 2 else None
+    train_df, val_df = train_test_split(data, test_size=val_fraction, random_state=42, stratify=stratify)
+    def make(frame, training=False):
+        ds = tf.data.Dataset.from_tensor_slices((frame.path.tolist(), frame.y.tolist()))
+        def load(path, y):
+            b = tf.io.read_file(path); x = tf.io.decode_image(b, channels=3, expand_animations=False); x.set_shape([None, None, 3])
+            x = tf.image.resize(x, (image_size, image_size)); return x, y
+        ds = ds.map(load, num_parallel_calls=tf.data.AUTOTUNE)
+        if training: ds = ds.shuffle(len(frame), seed=42)
+        return ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
+    return make(train_df, True), make(val_df), val_df.reset_index(drop=True)
+
+
+
+# --------------------------- App layout/navigation ---------------------------
+pages = ["Home", "Dataset", "Filtering", "Segmentation & Masking", "Enhancement", "Hair Removal", "Grayscale", "Training (CNN)", "Evaluation"]
+page = st.sidebar.radio("🧬 DermaCNN | Navigasi", pages)
 st.sidebar.divider()
-
-image_dir = detect_image_folder()
-gt_csv = detect_groundtruth_csv()
-df, all_image_files, ground_truth = make_dataset(image_dir, gt_csv)
-dataset_status(df, all_image_files, image_dir, gt_csv)
-if st.sidebar.button("🔄 Refresh Dataset", use_container_width=True):
-    list_images.clear(); read_groundtruth.clear(); st.rerun()
-
-
-# Selected image shared by image-processing pages
-if len(df) > 0:
-    selected_id = st.sidebar.selectbox("Pilih gambar", df["image_id"].tolist(), key="selected_image_id")
-    selected_row = df.loc[df.image_id == selected_id].iloc[0]
-    selected_path = selected_row["path"]
-    selected_label = selected_row["label"]
-    original_pil = load_rgb(selected_path)
-    original = pil_to_np(original_pil)
+df = scan_dataset()
+st.sidebar.caption(f"Gambar ditemukan: {len(df)}")
+st.sidebar.caption(f"Gambar berlabel MEL/NV/BKL: {int(df.label.notna().sum())}")
+if st.sidebar.button("Refresh dataset"):
+    scan_dataset.clear(); st.rerun()
+source = st.sidebar.radio("Input citra", ["Dataset", "Upload"], horizontal=True)
+image, image_name = None, ""
+if source == "Dataset":
+    if not df.empty:
+        pick = st.sidebar.selectbox("Pilih gambar", range(len(df)), format_func=lambda i: f"{df.iloc[i].image_id} | {df.iloc[i].label or 'Unlabeled'}")
+        row = df.iloc[pick]; image = read_rgb(row.path); image_name = row.image_id
+    else:
+        st.sidebar.info("Tidak ada gambar dalam repository. Upload gambar untuk preprocessing.")
 else:
-    selected_id = selected_path = selected_label = original_pil = original = None
+    uploaded = st.sidebar.file_uploader("Upload citra", type=["jpg", "jpeg", "png", "bmp", "webp"])
+    if uploaded is not None:
+        image = rgb(Image.open(uploaded)); image_name = uploaded.name
 
-# ---------------------------- HOME ----------------------------
+
 if page == "Home":
     st.title("🧬 DermaCNN")
-    st.subheader("Skin Lesion Classification — ISIC 2018")
-    st.write("Eksplorasi preprocessing citra lesi kulit dan klasifikasi CNN menggunakan tiga kelas target: **MEL, NV, dan BKL**.")
-    if image_dir and gt_csv:
-        st.info("Path folder gambar dan Ground Truth dideteksi otomatis dari struktur folder project.")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Total file gambar", f"{len(all_image_files):,}")
-    c2.metric("Gambar dengan label target", f"{len(df):,}")
-    c3.metric("Kelas target", "3")
-    st.markdown("### Distribusi kelas")
-    if len(df):
-        counts = df.label.value_counts().reindex(TARGET_CLASSES, fill_value=0)
-        st.bar_chart(counts)
-        cols = st.columns(3)
-        for i, cls in enumerate(TARGET_CLASSES):
-            cols[i].metric(cls, int(counts[cls]))
-            cols[i].caption(CLASS_NAMES[cls])
-    else:
-        st.warning("Dataset belum terdeteksi. Aplikasi mencari folder input dan Ground Truth secara otomatis.")
-        st.code(f"Folder yang dicari:\n{PROJECT_ROOT / 'ISIC2018_Task3_Training_Input'}\n\nGround Truth yang dicari:\n{PROJECT_ROOT / 'ISIC2018_Task3_Training_GroundTruth'}")
-    st.markdown("---")
-    st.caption("Catatan: path lokal laptop hanya dapat digunakan ketika Streamlit berjalan secara lokal. Deployment Cloud memerlukan dataset tersedia di server.")
+    st.subheader("Skin Lesion Image Preprocessing & CNN Classification")
+    st.write("Preprocessing citra lesi kulit, pelatihan CNN, dan evaluasi model. Ground Truth CSV dan metadata tidak digunakan.")
+    a, b, c = st.columns(3); a.metric("Total gambar", len(df)); b.metric("Gambar berlabel", int(df.label.notna().sum())); c.metric("Kelas target", 3)
+    st.markdown("### Modul")
+    st.markdown("Filtering · Segmentation & Masking · Enhancement · Hair Removal · Grayscale · Training CNN · Evaluation")
+    if image is not None: st.image(image, caption=f"Gambar aktif: {image_name}", use_container_width=True)
+    else: st.info("Pilih gambar dari Dataset atau upload gambar melalui sidebar.")
 
-# --------------------------- DATASET ---------------------------
 elif page == "Dataset":
-    st.title("📁 Dataset Explorer")
-    st.caption("ISIC 2018 Training Dataset — MEL, NV, BKL")
-    if len(df) == 0:
-        st.error("Dataset belum terbaca. Periksa struktur folder dan file CSV Ground Truth.")
-        st.write("**Folder Input:**", str(image_dir) if image_dir else "Tidak ditemukan")
-        st.write("**Ground Truth:**", str(gt_csv) if gt_csv else "Tidak ditemukan")
-        if ground_truth is not None:
-            st.write("Kolom CSV yang terbaca:", list(ground_truth.columns))
+    st.title("📁 Dataset")
+    st.caption("Metadata dan Ground Truth CSV tidak digunakan. Label diambil dari nama folder atau prefix file.")
+    if df.empty: st.warning("Belum ditemukan gambar dalam repository. Upload gambar untuk preprocessing.")
     else:
-        counts = df.label.value_counts().reindex(TARGET_CLASSES, fill_value=0)
-        c1, c2 = st.columns([2, 1])
-        with c1:
-            st.dataframe(df[["image_id", "label"]], use_container_width=True, hide_index=True, height=450)
-        with c2:
-            st.bar_chart(counts)
-        st.markdown("### Contoh gambar per kelas")
-        cols = st.columns(3)
-        for i, cls in enumerate(TARGET_CLASSES):
-            sample = df[df.label == cls].head(3)
-            with cols[i]:
-                st.markdown(f"**{cls} — {CLASS_NAMES[cls]}**")
-                for row in sample.itertuples():
-                    st.image(row.path, caption=row.image_id, use_container_width=True)
+        st.metric("Total gambar", len(df)); st.metric("Gambar berlabel", int(df.label.notna().sum()))
+        counts = df.label.value_counts(dropna=True).reindex(CLASS_ORDER, fill_value=0)
+        st.bar_chart(counts)
+        st.dataframe(df[["image_id", "label", "class_name"]], use_container_width=True)
+        st.warning("Gambar tanpa label tetap dapat digunakan untuk preprocessing, tetapi tidak digunakan untuk Training/Evaluation supervised CNN.")
 
-# ------------------------- FILTERING --------------------------
 elif page == "Filtering":
     st.title("🧹 Filtering")
-    if original is None:
-        st.warning("Dataset belum terbaca."); st.stop()
-    method = st.selectbox("Metode", ["Median", "Gaussian", "Bilateral"])
-    kernel = st.slider("Kernel size", 3, 15, 5, step=2)
-    result = apply_filter(original, method, kernel)
-    c1, c2 = st.columns(2)
-    c1.image(original, caption=f"Original | {selected_id}", use_container_width=True)
-    c2.image(result, caption=f"{method} Filtering", use_container_width=True)
-    st.caption(f"Label ground truth: {selected_label}")
+    if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
+    else:
+        method = st.selectbox("Metode", ["Mean", "Median", "Gaussian", "Bilateral"]); kernel = st.slider("Kernel", 3, 15, 5, step=2)
+        out = filter_image(image, method, kernel); c1,c2=st.columns(2); c1.image(image, caption="Original", use_container_width=True); c2.image(out, caption=method, use_container_width=True)
 
-# ------------------- SEGMENTATION / MASKING -------------------
 elif page == "Segmentation & Masking":
     st.title("✂️ Segmentation & Masking")
-    if original is None:
-        st.warning("Dataset belum terbaca."); st.stop()
-    mode = st.selectbox("Metode threshold", ["Otsu", "Manual"])
-    threshold = 0 if mode == "Otsu" else st.slider("Threshold", 0, 255, 120)
-    mask = segmentation(original, "Otsu" if mode == "Otsu" else threshold)
-    masked = original.copy()
-    masked[mask == 0] = 0
-    c1, c2, c3 = st.columns(3)
-    c1.image(original, caption="Original", use_container_width=True)
-    c2.image(mask, caption="Mask", use_container_width=True)
-    c3.image(masked, caption="Masked", use_container_width=True)
+    st.caption("Kontur lesi ditampilkan merah pada RGB asli. Mask merupakan pendekatan klasik dan harus diperiksa secara visual.")
+    if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
+    else:
+        sens = st.slider("Sensitivitas", 35, 75, 55, 5); min_area = st.slider("Area minimum", 0.005, 0.05, 0.01, 0.005)
+        mask, contour, masked = segmentation(image, sens, min_area)
+        c1,c2,c3=st.columns(3); c1.image(image, caption="Original RGB", use_container_width=True); c2.image(mask, caption="Mask (putih=lesi)", use_container_width=True); c3.image(contour, caption="Kontur lesi merah", use_container_width=True)
+        with st.expander("Tampilkan hasil masking RGB"): st.image(masked, caption="RGB di luar mask dihilangkan", use_container_width=True)
 
-# ------------------------ ENHANCEMENT -------------------------
 elif page == "Enhancement":
-    st.title("✨ Image Enhancement")
-    if original is None:
-        st.warning("Dataset belum terbaca."); st.stop()
-    clip = st.slider("CLAHE clip limit", 1.0, 5.0, 2.0, 0.5)
-    grid = st.slider("Grid size", 2, 16, 8)
-    result = clahe_enhance(original, clip, grid)
-    c1, c2 = st.columns(2)
-    c1.image(original, caption="Original", use_container_width=True)
-    c2.image(result, caption="Enhanced (CLAHE)", use_container_width=True)
+    st.title("✨ Enhancement")
+    if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
+    else:
+        clip=st.slider("CLAHE clip limit", 1.0, 5.0, 2.0, .5); grid=st.slider("Grid size", 2, 16, 8); out=enhance(image, clip, grid); c1,c2=st.columns(2); c1.image(image, caption="Original", use_container_width=True); c2.image(out, caption="Enhanced CLAHE", use_container_width=True)
 
-# ------------------------ HAIR REMOVAL ------------------------
 elif page == "Hair Removal":
     st.title("🪒 Hair Removal")
-    if original is None:
-        st.warning("Dataset belum terbaca."); st.stop()
-    strength = st.slider("Black-hat kernel", 7, 31, 17, step=2)
-    result = remove_hair(original, strength)
-    c1, c2 = st.columns(2)
-    c1.image(original, caption="Original", use_container_width=True)
-    c2.image(result, caption="Hair removal (Black-hat + Inpainting)", use_container_width=True)
+    if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
+    else:
+        k=st.slider("Black-hat kernel", 7, 31, 17, step=2); t=st.slider("Threshold", 1, 40, 12); out,mask=hair_removal(image,k,t); c1,c2,c3=st.columns(3); c1.image(image, caption="Original", use_container_width=True); c2.image(mask, caption="Hair mask", use_container_width=True); c3.image(out, caption="Hair removed", use_container_width=True)
 
-# ------------------------- GRAYSCALE --------------------------
 elif page == "Grayscale":
     st.title("⚫ Grayscale")
-    if original is None:
-        st.warning("Dataset belum terbaca."); st.stop()
-    gray = to_gray(original)
-    c1, c2 = st.columns(2)
-    c1.image(original, caption="Original", use_container_width=True)
-    c2.image(gray, caption="Grayscale", use_container_width=True)
+    if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
+    else: c1,c2=st.columns(2); c1.image(image, caption="Original", use_container_width=True); c2.image(gray(image), caption="Grayscale", use_container_width=True)
 
-# -------------------------- TRAINING --------------------------
 elif page == "Training (CNN)":
     st.title("🧠 Training CNN")
-    if len(df) == 0:
-        st.error("Dataset belum tersedia untuk training."); st.stop()
-    st.markdown("Training menggunakan pembagian **train / validation / test** terstratifikasi dan data augmentation ringan.")
-    st.info("TensorFlow harus tersedia pada environment Python Streamlit. Jika belum, install dengan: `py -m pip install tensorflow scikit-learn`.")
-    epochs = st.slider("Epoch", 1, 50, 12)
-    batch_size = st.selectbox("Batch size", [8, 16, 32], index=1)
-    image_size = st.selectbox("Image size", [128, 160, 224], index=2)
-    max_per_class = st.number_input("Maksimum gambar per kelas (0 = semua)", min_value=0, value=300, step=50)
-    test_ratio = st.slider("Proporsi test set", 0.10, 0.30, 0.20, 0.05)
-    val_ratio = st.slider("Proporsi validation dari train", 0.10, 0.30, 0.20, 0.05)
-    if st.button("🚀 Mulai Training", type="primary"):
+    st.write("Training hanya menggunakan gambar yang labelnya terbaca dari folder MEL/NV/BKL atau prefix MEL_, NV_, BKL_. Ground Truth CSV tidak digunakan.")
+    labeled = df[df.label.isin(CLASS_ORDER)].copy()
+    class_counts = labeled.label.value_counts().reindex(CLASS_ORDER, fill_value=0)
+    st.dataframe(class_counts.rename("Jumlah gambar"))
+    with st.form("train_form"):
+        epochs=st.slider("Epoch", 1, 30, 8); batch=st.selectbox("Batch size", [8,16,32], index=1); size=st.selectbox("Image size", [96,128,160,224], index=2); start=st.form_submit_button("Mulai Training")
+    if start:
         try:
             import tensorflow as tf
-            from sklearn.model_selection import train_test_split
-            from sklearn.utils.class_weight import compute_class_weight
-            from tensorflow.keras import layers, models, callbacks
+            train_ds, val_ds, val_df = make_tf_datasets(labeled, size, batch)
+            model = build_cnn(size, 3)
+            prog=st.progress(0); status=st.empty()
+            class StreamlitCallback(tf.keras.callbacks.Callback):
+                def on_epoch_end(self, epoch, logs=None):
+                    prog.progress(min(100, int((epoch+1)/epochs*100))); status.write(f"Epoch {epoch+1}/{epochs} — loss: {logs.get('loss',0):.4f}, val_loss: {logs.get('val_loss',0):.4f}")
+            callbacks=[StreamlitCallback(), tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=3, restore_best_weights=True)]
+            history=model.fit(train_ds, validation_data=val_ds, epochs=epochs, callbacks=callbacks, verbose=0)
+            out_dir=ROOT/"models"; out_dir.mkdir(parents=True, exist_ok=True); model.save(out_dir/"dermacnn.keras")
+            st.session_state["model"] = model; st.session_state["val_df"] = val_df; st.session_state["model_image_size"] = size
+            st.session_state["history"] = history.history
+            st.success("Training selesai. Model dan data validasi tersimpan pada session.")
+            h=pd.DataFrame(history.history); st.subheader("Accuracy curves"); st.line_chart(h[[c for c in ["accuracy", "val_accuracy"] if c in h.columns]]); st.subheader("Loss curves"); st.line_chart(h[[c for c in ["loss", "val_loss"] if c in h.columns]])
+        except Exception as e: st.error(f"Training gagal: {e}")
 
-            tf.keras.utils.set_random_seed(42)
-            work = df.copy()
-            if int(max_per_class) > 0:
-                work = work.groupby("label", group_keys=False).head(int(max_per_class))
-            work = work[work.path.map(lambda p: Path(p).is_file())]
-            if work.label.nunique() < 2 or work.label.value_counts().min() < 3:
-                st.error("Setiap kelas membutuhkan minimal 3 gambar agar pembagian train/validation/test dapat dilakukan.")
-                st.stop()
-            paths = work.path.to_numpy()
-            labels = work.label.to_numpy()
-            # First split test set; then validation set from remaining training portion.
-            p_trainval, p_test, y_trainval, y_test = train_test_split(paths, labels, test_size=float(test_ratio), random_state=42, stratify=labels)
-            relative_val = float(val_ratio)
-            p_train, p_val, y_train, y_val = train_test_split(p_trainval, y_trainval, test_size=relative_val, random_state=42, stratify=y_trainval)
-
-            class_to_idx = {cls: i for i, cls in enumerate(TARGET_CLASSES)}
-            y_train_idx = np.array([class_to_idx[x] for x in y_train], dtype=np.int32)
-            y_val_idx = np.array([class_to_idx[x] for x in y_val], dtype=np.int32)
-            y_test_idx = np.array([class_to_idx[x] for x in y_test], dtype=np.int32)
-
-            def make_ds(paths, y, training=False):
-                path_ds = tf.data.Dataset.from_tensor_slices(paths)
-                label_ds = tf.data.Dataset.from_tensor_slices(y)
-                ds = tf.data.Dataset.zip((path_ds, label_ds))
-                def read_img(path, label):
-                    raw = tf.io.read_file(path)
-                    img = tf.io.decode_image(raw, channels=3, expand_animations=False)
-                    img.set_shape([None, None, 3])
-                    img = tf.image.resize(img, [image_size, image_size])
-                    img = tf.cast(img, tf.float32) / 255.0
-                    return img, label
-                ds = ds.map(read_img, num_parallel_calls=tf.data.AUTOTUNE)
-                if training:
-                    ds = ds.shuffle(min(len(paths), 2000), seed=42, reshuffle_each_iteration=True)
-                ds = ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
-                return ds
-
-            train_ds = make_ds(p_train, y_train_idx, True)
-            val_ds = make_ds(p_val, y_val_idx)
-            test_ds = make_ds(p_test, y_test_idx)
-
-            augmentation = models.Sequential([
-                layers.RandomFlip("horizontal"),
-                layers.RandomRotation(0.08),
-                layers.RandomZoom(0.08),
-            ], name="augmentation")
-            model = models.Sequential([
-                layers.Input(shape=(image_size, image_size, 3)),
-                augmentation,
-                layers.Conv2D(32, 3, padding="same", activation="relu"), layers.BatchNormalization(), layers.MaxPooling2D(),
-                layers.Conv2D(64, 3, padding="same", activation="relu"), layers.BatchNormalization(), layers.MaxPooling2D(),
-                layers.Conv2D(128, 3, padding="same", activation="relu"), layers.BatchNormalization(), layers.MaxPooling2D(),
-                layers.Conv2D(192, 3, padding="same", activation="relu"), layers.GlobalAveragePooling2D(),
-                layers.Dense(128, activation="relu"), layers.Dropout(0.40),
-                layers.Dense(len(TARGET_CLASSES), activation="softmax")
-            ])
-            model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=1e-3), loss="sparse_categorical_crossentropy", metrics=["accuracy"])
-            class_weights_values = compute_class_weight(class_weight="balanced", classes=np.unique(y_train_idx), y=y_train_idx)
-            class_weights = {int(cls): float(weight) for cls, weight in zip(np.unique(y_train_idx), class_weights_values)}
-            callbacks_list = [
-                callbacks.EarlyStopping(monitor="val_loss", patience=4, restore_best_weights=True),
-                callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, min_lr=1e-6),
-            ]
-            with st.spinner("Training CNN sedang berjalan. Proses dapat memerlukan waktu..."):
-                history = model.fit(train_ds, validation_data=val_ds, epochs=int(epochs), class_weight=class_weights, callbacks=callbacks_list, verbose=0)
-                test_loss, test_acc = model.evaluate(test_ds, verbose=0)
-                probabilities = model.predict(test_ds, verbose=0)
-                predictions = probabilities.argmax(axis=1)
-
-            st.session_state["cnn_model"] = model
-            st.session_state["cnn_class_names"] = TARGET_CLASSES
-            st.session_state["cnn_history"] = history.history
-            st.session_state["cnn_test_loss"] = float(test_loss)
-            st.session_state["cnn_test_accuracy"] = float(test_acc)
-            st.session_state["cnn_y_test"] = y_test_idx
-            st.session_state["cnn_y_pred"] = predictions
-            st.session_state["cnn_probabilities"] = probabilities
-            st.session_state["cnn_test_paths"] = list(p_test)
-            st.session_state["cnn_image_size"] = int(image_size)
-            st.session_state["cnn_class_weights"] = class_weights
-            st.success(f"Training selesai! Test accuracy: {test_acc:.3f} | Test loss: {test_loss:.3f}")
-            hist = history.history
-            c1, c2 = st.columns(2)
-            with c1:
-                fig, ax = plt.subplots(); ax.plot(hist.get("accuracy", []), label="Train"); ax.plot(hist.get("val_accuracy", []), label="Validation"); ax.set_title("Accuracy"); ax.set_xlabel("Epoch"); ax.legend(); st.pyplot(fig); plt.close(fig)
-            with c2:
-                fig, ax = plt.subplots(); ax.plot(hist.get("loss", []), label="Train"); ax.plot(hist.get("val_loss", []), label="Validation"); ax.set_title("Loss"); ax.set_xlabel("Epoch"); ax.legend(); st.pyplot(fig); plt.close(fig)
-            st.write("**Pembagian data:**", f"Train {len(p_train):,} | Validation {len(p_val):,} | Test {len(p_test):,}")
-            st.write("**Class weights:**", class_weights)
-        except ModuleNotFoundError as e:
-            st.error(f"Library belum terinstal: {e}. Install: `py -m pip install tensorflow scikit-learn`.")
-        except Exception as e:
-            st.exception(e)
-
-# ------------------------- EVALUATION -------------------------
 elif page == "Evaluation":
     st.title("📊 Evaluation")
-    if "cnn_model" not in st.session_state:
-        st.info("Belum ada model yang dilatih dalam sesi ini. Jalankan Training (CNN) terlebih dahulu.")
+    if "model" not in st.session_state or "val_df" not in st.session_state:
+        st.info("Jalankan Training terlebih dahulu. Evaluation menggunakan hold-out validation set dari proses training.")
     else:
-        loss = st.session_state.get("cnn_test_loss", np.nan)
-        accuracy = st.session_state.get("cnn_test_accuracy", np.nan)
-        c1, c2 = st.columns(2)
-        c1.metric("Test Accuracy", f"{accuracy:.3%}")
-        c2.metric("Test Loss", f"{loss:.4f}")
-        history = st.session_state.get("cnn_history", {})
-        if history:
-            st.markdown("### Training Curves")
-            c1, c2 = st.columns(2)
-            with c1:
-                fig, ax = plt.subplots(); ax.plot(history.get("accuracy", []), label="Train"); ax.plot(history.get("val_accuracy", []), label="Validation"); ax.set_title("Accuracy"); ax.set_xlabel("Epoch"); ax.legend(); st.pyplot(fig); plt.close(fig)
-            with c2:
-                fig, ax = plt.subplots(); ax.plot(history.get("loss", []), label="Train"); ax.plot(history.get("val_loss", []), label="Validation"); ax.set_title("Loss"); ax.set_xlabel("Epoch"); ax.legend(); st.pyplot(fig); plt.close(fig)
         try:
-            from sklearn.metrics import classification_report, confusion_matrix, accuracy_score, precision_score, recall_score, f1_score
-            y_true = st.session_state.get("cnn_y_test")
-            y_pred = st.session_state.get("cnn_y_pred")
-            if y_true is not None and y_pred is not None:
-                labels = list(range(len(TARGET_CLASSES)))
-                report = classification_report(y_true, y_pred, labels=labels, target_names=TARGET_CLASSES, output_dict=True, zero_division=0)
-                st.markdown("### Classification Report")
-                report_df = pd.DataFrame(report).transpose()
-                st.dataframe(report_df.round(4), use_container_width=True)
-                cm = confusion_matrix(y_true, y_pred, labels=labels)
-                st.markdown("### Confusion Matrix")
-                fig, ax = plt.subplots(figsize=(6, 5)); im = ax.imshow(cm, interpolation="nearest"); ax.set_title("Confusion Matrix"); ax.set_xlabel("Predicted label"); ax.set_ylabel("True label"); ax.set_xticks(labels, TARGET_CLASSES); ax.set_yticks(labels, TARGET_CLASSES)
-                for r in range(cm.shape[0]):
-                    for c in range(cm.shape[1]): ax.text(c, r, int(cm[r, c]), ha="center", va="center")
-                fig.colorbar(im, ax=ax); st.pyplot(fig); plt.close(fig)
-                st.markdown("### Ringkasan Metric")
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Macro Precision", f"{precision_score(y_true, y_pred, average='macro', zero_division=0):.3f}")
-                m2.metric("Macro Recall", f"{recall_score(y_true, y_pred, average='macro', zero_division=0):.3f}")
-                m3.metric("Macro F1-score", f"{f1_score(y_true, y_pred, average='macro', zero_division=0):.3f}")
-                # CSV export of test predictions
-                probs = st.session_state.get("cnn_probabilities")
-                test_paths = st.session_state.get("cnn_test_paths", [])
-                pred_df = pd.DataFrame({"image_path": test_paths, "true_label": [TARGET_CLASSES[i] for i in y_true], "predicted_label": [TARGET_CLASSES[i] for i in y_pred]})
-                if probs is not None:
-                    for i, cls in enumerate(TARGET_CLASSES): pred_df[f"prob_{cls}"] = probs[:, i]
-                st.download_button("⬇️ Download Test Prediction CSV", pred_df.to_csv(index=False).encode("utf-8"), "dermacnn_test_predictions.csv", "text/csv")
-        except ModuleNotFoundError:
-            st.warning("Install scikit-learn untuk report evaluasi: `py -m pip install scikit-learn`.")
-        if st.button("💾 Save Model (.keras)"):
-            try:
-                model = st.session_state["cnn_model"]
-                model.save(str(APP_DIR / "dermacnn_model.keras"))
-                st.success(f"Model tersimpan: {APP_DIR / 'dermacnn_model.keras'}")
-            except Exception as e:
-                st.error(f"Gagal menyimpan model: {e}")
+            import tensorflow as tf
+            from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+            model=st.session_state["model"]; val_df=st.session_state["val_df"]; size=st.session_state["model_image_size"]
+            mapping={c:i for i,c in enumerate(CLASS_ORDER)}
+            paths=val_df.path.tolist(); y_true=val_df.label.map(mapping).to_numpy()
+            def load_one(path):
+                x= tf.io.read_file(path); x=tf.io.decode_image(x, channels=3, expand_animations=False); x.set_shape([None,None,3]); return tf.image.resize(x,(size,size))
+            xval=np.stack([load_one(p).numpy() for p in paths], axis=0)
+            probs=model.predict(xval, verbose=0); y_pred=np.argmax(probs,axis=1)
+            acc=accuracy_score(y_true,y_pred); st.metric("Validation accuracy", f"{acc*100:.2f}%")
+            rep=pd.DataFrame(classification_report(y_true,y_pred,labels=[0,1,2],target_names=CLASS_ORDER,output_dict=True,zero_division=0)).T
+            st.subheader("Classification report"); st.dataframe(rep,use_container_width=True)
+            cm=confusion_matrix(y_true,y_pred,labels=[0,1,2]); fig,ax=plt.subplots(figsize=(5,4)); ax.imshow(cm); ax.set_xticks(range(3),CLASS_ORDER); ax.set_yticks(range(3),CLASS_ORDER); ax.set_xlabel("Predicted"); ax.set_ylabel("Actual")
+            for r in range(3):
+                for c in range(3): ax.text(c,r,int(cm[r,c]),ha="center",va="center")
+            st.pyplot(fig); st.download_button("Download report CSV", rep.to_csv().encode(), "evaluation_report.csv", "text/csv")
+        except Exception as e: st.error(f"Evaluation gagal: {e}")
