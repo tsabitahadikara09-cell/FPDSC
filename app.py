@@ -85,81 +85,141 @@ def odd(k):
     return k if k % 2 else k + 1
 
 
-def filter_image(img, method, kernel=5):
+def filter_image(img, method, kernel=5, sigma=1.0):
     arr = rgb(img)
     if cv2 is None:
         return arr
     k = odd(kernel)
-    if method == "Mean": return cv2.blur(arr, (k, k))
-    if method == "Median": return cv2.medianBlur(arr, k)
-    if method == "Gaussian": return cv2.GaussianBlur(arr, (k, k), 0)
-    if method == "Bilateral": return cv2.bilateralFilter(arr, k, 60, 60)
+    if method == "Mean":
+        return cv2.blur(arr, (k, k))
+    if method == "Median":
+        return cv2.medianBlur(arr, k)
+    if method == "Gaussian":
+        return cv2.GaussianBlur(arr, (k, k), float(sigma))
+    if method == "Bilateral":
+        return cv2.bilateralFilter(arr, k, 60, 60)
     return arr
 
 
 # --------------------------- Lesion segmentation ---------------------------
-def segmentation(img, sensitivity=55, min_area_ratio=0.01):
-    """Approximate lesion mask. Returns mask, RGB image with red contour, masked RGB."""
+def _hair_mask_for_segmentation(arr, kernel_size=17, threshold=10):
+    """Detect thin dark hair lines for exclusion from the lesion mask."""
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    k = odd(kernel_size)
+    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
+    raw = cv2.threshold(blackhat, int(threshold), 255, cv2.THRESH_BINARY)[1]
+    # Keep elongated components only; reject blobs/texture.
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(raw, 8)
+    keep = np.zeros_like(raw)
+    for i in range(1, n):
+        x, y, cw, ch, area = stats[i]
+        length = max(cw, ch); width = max(1, min(cw, ch))
+        ratio = length / width
+        if length >= max(10, int(min(arr.shape[:2]) * 0.025)) and ratio >= 2.3 and area <= length * 7:
+            keep[labels == i] = 255
+    return cv2.dilate(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), 1)
+
+
+def segmentation(img, sensitivity=55, min_area_ratio=0.006, smooth=3):
+    """Classical lesion mask. Returns binary mask, red-contour overlay, masked RGB."""
     arr = rgb(img)
     h, w = arr.shape[:2]
     if cv2 is None:
         return np.zeros((h, w), np.uint8), arr.copy(), arr.copy()
-    scale = min(1.0, 520.0 / max(h, w))
-    small = cv2.resize(arr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA) if scale < 1 else arr.copy()
+    scale = min(1.0, 600.0 / max(h, w))
+    small = cv2.resize(arr, (max(1, int(w*scale)), max(1, int(h*scale))), interpolation=cv2.INTER_AREA) if scale < 1 else arr.copy()
     sh, sw = small.shape[:2]
     lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB)
-    hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
     L, A, B = cv2.split(lab)
-    # Smooth while retaining boundary
-    Ls = cv2.GaussianBlur(L, (5, 5), 0)
-    As = cv2.GaussianBlur(A, (5, 5), 0)
-    Bs = cv2.GaussianBlur(B, (5, 5), 0)
-    # Dark and chromatic cues. Hair suppression by excluding very thin elongated components later.
-    dark_cut = np.percentile(Ls, max(30, min(70, sensitivity)))
-    dark = Ls < dark_cut
-    chroma_dist = np.sqrt((As.astype(np.float32)-np.median(As))**2 + (Bs.astype(np.float32)-np.median(Bs))**2)
-    chroma = chroma_dist > np.percentile(chroma_dist, max(70, min(96, sensitivity + 25)))
-    adaptive = cv2.adaptiveThreshold(Ls, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 3) > 0
-    candidate = ((dark & (chroma | adaptive)) | (chroma & adaptive)).astype(np.uint8) * 255
-    # Avoid edge/vignette, but do not force lesion to be centered.
-    roi = np.zeros((sh, sw), np.uint8)
-    mx, my = max(2, int(sw * .025)), max(2, int(sh * .025))
-    roi[my:sh-my, mx:sw-mx] = 255
-    candidate = cv2.bitwise_and(candidate, roi)
-    # Morphology helps connect lesion region and suppress hair filaments.
-    close_k = max(5, odd(min(sh, sw) * .045))
-    open_k = max(3, odd(min(sh, sw) * .012))
-    candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k)), iterations=2)
-    candidate = cv2.morphologyEx(candidate, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_k, open_k)))
-    candidate = cv2.medianBlur(candidate, 5)
+    # Local contrast + color contrast; sensitivity adjusts how much faint lesion is included.
+    L_blur = cv2.GaussianBlur(L, (7, 7), 0)
+    local_dark = cv2.subtract(L_blur, L)
+    dark_cut = np.percentile(L, np.clip(78 - sensitivity * 0.35, 45, 75))
+    dark_candidate = L < dark_cut
+    chroma = np.sqrt((A.astype(np.float32)-np.median(A))**2 + (B.astype(np.float32)-np.median(B))**2)
+    chroma_candidate = chroma > np.percentile(chroma, np.clip(82 - sensitivity * 0.2, 65, 85))
+    local_candidate = local_dark > np.percentile(local_dark, np.clip(92 - sensitivity * 0.25, 70, 90))
+    candidate = ((dark_candidate & (chroma_candidate | local_candidate)) | (chroma_candidate & local_candidate)).astype(np.uint8) * 255
+    # Avoid camera border/vignette being mistaken as lesion.
+    border = max(2, int(min(sh, sw) * 0.012))
+    candidate[:border] = 0; candidate[-border:] = 0; candidate[:, :border] = 0; candidate[:, -border:] = 0
+    hair = _hair_mask_for_segmentation(small, max(9, int(min(sh, sw)*0.045)), 9)
+    candidate = cv2.bitwise_and(candidate, cv2.bitwise_not(hair))
+    close_size = odd(min(sh, sw) * (0.025 + (sensitivity/100)*0.015), 5)
+    candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(close_size,close_size)), iterations=2)
+    open_size = odd(max(3, min(sh,sw)*0.008),3)
+    candidate = cv2.morphologyEx(candidate, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(open_size,open_size)), iterations=1)
     n, labels, stats, centers = cv2.connectedComponentsWithStats(candidate, 8)
-    center = np.array([sw/2, sh/2]); diagonal = max(1.0, float(np.hypot(sw, sh)))
-    chosen, score_best = 0, -1
-    for i in range(1, n):
-        x, y, cw, ch, area = stats[i]
-        if area < max(30, int(min_area_ratio * sh * sw)):
-            continue
-        elong = max(cw, ch) / max(1, min(cw, ch))
-        # Reject hair-like narrow components
-        if elong > 7 and area / max(cw, ch) < 4:
-            continue
-        dist = np.linalg.norm(centers[i] - center) / diagonal
-        score = area * (1 - min(float(dist), .8)) / (1 + max(0, elong - 3) * .2)
-        if score > score_best:
-            chosen, score_best = i, score
-    mask_s = np.zeros((sh, sw), np.uint8)
-    if chosen:
-        mask_s[labels == chosen] = 255
-        mask_s = cv2.morphologyEx(mask_s, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        mask_s = cv2.GaussianBlur(mask_s, (5, 5), 0)
-        mask_s = cv2.threshold(mask_s, 127, 255, cv2.THRESH_BINARY)[1]
-    mask = cv2.resize(mask_s, (w, h), interpolation=cv2.INTER_NEAREST) if scale < 1 else mask_s
-    overlay = arr.copy()
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if contours:
-        cv2.drawContours(overlay, contours, -1, (255, 0, 0), max(2, int(min(h, w)/250)))
-    masked = cv2.bitwise_and(arr, arr, mask=mask)
-    return mask, overlay, masked
+    center=np.array([sw/2, sh/2]); diag=max(1.0,float(np.hypot(sw,sh)))
+    candidates=[]
+    for i in range(1,n):
+        x,y,cw,ch,area=stats[i]
+        if area < max(20,int(min_area_ratio*sh*sw)): continue
+        elong=max(cw,ch)/max(1,min(cw,ch))
+        if elong > 10 and area/max(1,max(cw,ch)) < 5: continue
+        dist=np.linalg.norm(centers[i]-center)/diag
+        # Favor lesion-sized regions without making center position mandatory.
+        score=area*(1-min(float(dist),0.9)*0.25)/(1+max(0,elong-5)*0.04)
+        candidates.append((i,score))
+    mask_small=np.zeros((sh,sw),np.uint8)
+    if candidates:
+        candidates.sort(key=lambda z:z[1],reverse=True)
+        mask_small[labels==candidates[0][0]]=255
+        # Fill small gaps, gently expand to capture faint lesion margins.
+        ref=max(3, odd(min(sh,sw)*0.012))
+        mask_small=cv2.morphologyEx(mask_small,cv2.MORPH_CLOSE,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(ref,ref)),iterations=2)
+        if smooth > 0:
+            sk=odd(2*smooth+1)
+            mask_small=cv2.GaussianBlur(mask_small,(sk,sk),0)
+            mask_small=cv2.threshold(mask_small,110,255,cv2.THRESH_BINARY)[1]
+        mask_small=_fill_mask_holes(mask_small)
+    mask=cv2.resize(mask_small,(w,h),interpolation=cv2.INTER_NEAREST) if scale<1 else mask_small
+    overlay=arr.copy()
+    contours,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+    if contours: cv2.drawContours(overlay,contours,-1,(255,0,0),max(2,int(min(h,w)/250)))
+    masked=cv2.bitwise_and(arr,arr,mask=mask)
+    return mask,overlay,masked
+
+
+def _fill_mask_holes(mask):
+    padded=cv2.copyMakeBorder(mask,1,1,1,1,cv2.BORDER_CONSTANT,value=0)
+    inv=cv2.bitwise_not(padded); flood=np.zeros((inv.shape[0]+2,inv.shape[1]+2),np.uint8)
+    cv2.floodFill(inv,flood,(0,0),0)
+    return cv2.bitwise_or(padded,inv)[1:-1,1:-1]
+
+
+def hair_removal(img, kernel_size=17, threshold=10, expansion=2, inpaint_radius=4):
+    """Detect dark hair using multi-direction black-hat and reconstruct via inpainting."""
+    arr=rgb(img)
+    if cv2 is None: return arr,np.zeros(arr.shape[:2],np.uint8)
+    gray=cv2.cvtColor(arr,cv2.COLOR_RGB2GRAY)
+    k=odd(kernel_size)
+    blackhat=cv2.morphologyEx(gray,cv2.MORPH_BLACKHAT,cv2.getStructuringElement(cv2.MORPH_RECT,(k,k)))
+    # Directional line kernels help detect thin hairs that are missed by a square black-hat.
+    directional=np.zeros_like(gray)
+    for angle in (0,30,45,60,90,120,135,150):
+        line=np.zeros((k,k),np.uint8)
+        cv2.line(line,(k//2,0),(k//2,k-1),1,1)
+        M=cv2.getRotationMatrix2D((k//2,k//2),angle,1.0)
+        line=cv2.warpAffine(line,M,(k,k),flags=cv2.INTER_NEAREST)
+        response=cv2.morphologyEx(gray,cv2.MORPH_BLACKHAT,line)
+        directional=cv2.max(directional,response)
+    response=cv2.max(blackhat,directional)
+    threshold_value=max(1,int(threshold))
+    raw=cv2.threshold(response,threshold_value,255,cv2.THRESH_BINARY)[1]
+    # Clean isolated specks but keep elongated lines.
+    n,labels,stats,_=cv2.connectedComponentsWithStats(raw,8)
+    mask=np.zeros_like(raw)
+    for i in range(1,n):
+        x,y,cw,ch,area=stats[i]
+        length=max(cw,ch); width=max(1,min(cw,ch)); ratio=length/width
+        if length>=max(8,int(0.018*max(arr.shape[:2]))) and ratio>=1.8 and area<=length*12:
+            mask[labels==i]=255
+    ex=max(1,int(expansion))
+    if ex>0: mask=cv2.dilate(mask,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*ex+1,2*ex+1)),iterations=1)
+    removed=cv2.inpaint(arr,mask,int(inpaint_radius),cv2.INPAINT_TELEA)
+    return removed,mask
 
 
 def enhance(img, clip=2.0, grid=8):
@@ -168,24 +228,6 @@ def enhance(img, clip=2.0, grid=8):
     lab = cv2.cvtColor(arr, cv2.COLOR_RGB2LAB); l, a, b = cv2.split(lab)
     clahe = cv2.createCLAHE(clipLimit=float(clip), tileGridSize=(int(grid), int(grid)))
     return cv2.cvtColor(cv2.merge((clahe.apply(l), a, b)), cv2.COLOR_LAB2RGB)
-
-
-def hair_removal(img, kernel_size=17, threshold=12):
-    arr = rgb(img)
-    if cv2 is None: return arr, np.zeros(arr.shape[:2], np.uint8)
-    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-    k = odd(kernel_size)
-    bh = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
-    raw = cv2.threshold(bh, int(threshold), 255, cv2.THRESH_BINARY)[1]
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(raw, 8)
-    mask = np.zeros_like(raw)
-    for i in range(1, n):
-        cw, ch, area = stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT], stats[i, cv2.CC_STAT_AREA]
-        length = max(cw, ch); ratio = length / max(1, min(cw, ch))
-        if length >= max(15, int(.035 * max(arr.shape[:2]))) and ratio >= 2.5 and area / max(1, length) <= 8:
-            mask[labels == i] = 255
-    mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-    return cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA), mask
 
 
 
@@ -286,20 +328,37 @@ elif page == "Dataset":
 
 elif page == "Filtering":
     st.title("🧹 Filtering")
+    st.caption("Pilih metode, lalu hasil citra akan dihitung ulang setiap kali parameter berubah.")
     if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
     else:
-        method = st.selectbox("Metode", ["Mean", "Median", "Gaussian", "Bilateral"]); kernel = st.slider("Kernel", 3, 15, 5, step=2)
-        out = filter_image(image, method, kernel); c1,c2=st.columns(2); c1.image(image, caption="Original", use_container_width=True); c2.image(out, caption=method, use_container_width=True)
+        method = st.selectbox("Metode Filter", ["Mean", "Median", "Gaussian", "Bilateral"], key="filter_method")
+        col_a, col_b = st.columns([2, 1])
+        with col_a: kernel = st.slider("Kernel Size", 3, 15, 5, step=2, key="filter_kernel")
+        with col_b: sigma = st.slider("Sigma (Gaussian)", 0.1, 3.0, 1.0, 0.1, key="filter_sigma")
+        out = filter_image(image, method, kernel, sigma)
+        diff = cv2.absdiff(rgb(image), rgb(out)) if cv2 is not None else np.abs(rgb(image).astype(np.int16)-rgb(out).astype(np.int16)).astype(np.uint8)
+        c1,c2,c3=st.columns(3)
+        c1.image(image, caption="Original", use_container_width=True)
+        c2.image(out, caption=f"Filtered — {method}", use_container_width=True)
+        c3.image(diff, caption="Difference", use_container_width=True)
+        st.caption(f"Metode aktif: {method} | Kernel: {kernel} | Sigma: {sigma:.1f}")
 
 elif page == "Segmentation & Masking":
     st.title("✂️ Segmentation & Masking")
-    st.caption("Kontur lesi ditampilkan merah pada RGB asli. Mask merupakan pendekatan klasik dan harus diperiksa secara visual.")
+    st.caption("Mask putih menunjukkan lesi, hitam menunjukkan background. Kontur merah ditampilkan pada RGB asli.")
     if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
     else:
-        sens = st.slider("Sensitivitas", 35, 75, 55, 5); min_area = st.slider("Area minimum", 0.005, 0.05, 0.01, 0.005)
-        mask, contour, masked = segmentation(image, sens, min_area)
-        c1,c2,c3=st.columns(3); c1.image(image, caption="Original RGB", use_container_width=True); c2.image(mask, caption="Mask (putih=lesi)", use_container_width=True); c3.image(contour, caption="Kontur lesi merah", use_container_width=True)
-        with st.expander("Tampilkan hasil masking RGB"): st.image(masked, caption="RGB di luar mask dihilangkan", use_container_width=True)
+        col_a,col_b,col_c=st.columns(3)
+        with col_a: sens=st.slider("Sensitivity", 35, 80, 60, 5, key="seg_sensitivity")
+        with col_b: min_area=st.slider("Minimum lesion area", 0.002, 0.04, 0.006, 0.002, key="seg_area")
+        with col_c: smooth=st.slider("Smoothing", 0, 5, 2, 1, key="seg_smooth")
+        mask, contour, masked = segmentation(image, sens, min_area, smooth)
+        c1,c2,c3=st.columns(3)
+        c1.image(image, caption="Original RGB", use_container_width=True)
+        c2.image(mask, caption="Mask (white = lesion)", use_container_width=True)
+        c3.image(contour, caption="Segmented (red contour)", use_container_width=True)
+        with st.expander("Tampilkan hasil masking RGB"):
+            st.image(masked, caption="RGB di luar mask dihilangkan", use_container_width=True)
 
 elif page == "Enhancement":
     st.title("✨ Enhancement")
@@ -309,9 +368,18 @@ elif page == "Enhancement":
 
 elif page == "Hair Removal":
     st.title("🪒 Hair Removal")
+    st.caption("Deteksi rambut tipis dan gelap, lalu rekonstruksi area menggunakan inpainting.")
     if image is None: st.warning("Pilih gambar atau upload citra terlebih dahulu.")
     else:
-        k=st.slider("Black-hat kernel", 7, 31, 17, step=2); t=st.slider("Threshold", 1, 40, 12); out,mask=hair_removal(image,k,t); c1,c2,c3=st.columns(3); c1.image(image, caption="Original", use_container_width=True); c2.image(mask, caption="Hair mask", use_container_width=True); c3.image(out, caption="Hair removed", use_container_width=True)
+        col_a,col_b,col_c=st.columns(3)
+        with col_a: k=st.slider("Black-hat kernel", 7, 31, 17, step=2, key="hair_kernel")
+        with col_b: t=st.slider("Detection threshold", 1, 40, 10, key="hair_threshold")
+        with col_c: expansion=st.slider("Mask expansion", 1, 5, 2, key="hair_expansion")
+        out,mask=hair_removal(image,k,t,expansion,4)
+        c1,c2,c3=st.columns(3)
+        c1.image(image, caption="Original", use_container_width=True)
+        c2.image(mask, caption="Hair mask", use_container_width=True)
+        c3.image(out, caption="Hair removed", use_container_width=True)
 
 elif page == "Grayscale":
     st.title("⚫ Grayscale")
