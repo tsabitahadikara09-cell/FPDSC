@@ -1,186 +1,1043 @@
+# ============================================================
+# PREPROCESSING MODULE - DERMACNN
+# Filtering, Segmentation, Enhancement, Hair Removal, Grayscale
+# ============================================================
+
 import cv2
 import numpy as np
 
-PREPROCESS_PAGES = ["Filtering", "Segmentation & Masking", "Enhancement", "Hair Removal", "Grayscale"]
-FILTER_TYPES = ["Mean Filter", "Median Filter", "Gaussian Filter"]
+from PIL import Image, ImageEnhance
+
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+
+PREPROCESS_PAGES = [
+    "Filtering",
+    "Segmentation & Masking",
+    "Enhancement",
+    "Hair Removal",
+    "Grayscale",
+]
+
+FILTER_TYPES = [
+    "Mean Filter",
+    "Median Filter",
+    "Gaussian Filter",
+]
+
 METHOD_DESCRIPTIONS = {
-    "Original": "Citra RGB asli sebagai pembanding.",
-    "Filtering": "Mengurangi noise menggunakan Mean, Median, atau Gaussian Filter.",
-    "Mean Filter": "Menghaluskan citra dengan rata-rata piksel tetangga.",
-    "Median Filter": "Mengurangi noise impulsif dan relatif mempertahankan tepi.",
-    "Gaussian Filter": "Smoothing dengan pembobotan Gaussian.",
-    "Segmentation & Masking": "Mask lesi menggunakan Otsu dan pembersihan morfologi; segmentasi ditampilkan pada RGB dengan kontur merah.",
-    "Enhancement": "Peningkatan kontras lokal menggunakan CLAHE pada kanal luminance.",
-    "Hair Removal": "Deteksi rambut gelap dengan Black-Hat dan inpainting.",
-    "Grayscale": "Konversi citra RGB menjadi grayscale.",
+    "Original": "Citra asli tanpa preprocessing.",
+    "Mean Filter": "Mengurangi noise menggunakan rata-rata lokal.",
+    "Median Filter": "Mengurangi noise impulsif dengan median lokal.",
+    "Gaussian Filter": "Menghaluskan citra dengan Gaussian kernel.",
+    "Segmentation & Masking": "Memisahkan lesi dari background.",
+    "Enhancement": "Meningkatkan kontras menggunakan CLAHE.",
+    "Hair Removal": "Mendeteksi rambut gelap dan merekonstruksi area rambut.",
+    "Grayscale": "Mengubah citra RGB menjadi grayscale.",
 }
 
 
-
-def to_rgb(image):
-    if hasattr(image, "convert"):
-        image = image.convert("RGB")
-    arr = np.asarray(image)
-    if arr.ndim == 2:
-        arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2RGB)
-    elif arr.ndim == 3 and arr.shape[-1] == 1:
-        arr = cv2.cvtColor(arr[..., 0], cv2.COLOR_GRAY2RGB)
-    elif arr.ndim == 3 and arr.shape[-1] == 4:
-        arr = cv2.cvtColor(arr, cv2.COLOR_RGBA2RGB)
-    if arr.dtype != np.uint8:
-        if np.issubdtype(arr.dtype, np.floating) and arr.max() <= 1:
-            arr = arr * 255
-        arr = np.clip(arr, 0, 255).astype(np.uint8)
-    return np.ascontiguousarray(arr)
-
+# ============================================================
+# BASIC HELPERS
+# ============================================================
 
 def _odd(value, minimum=3):
-    n = max(minimum, int(round(value)))
-    return n if n % 2 else n + 1
+    value = int(value)
+
+    if value < minimum:
+        value = minimum
+
+    if value % 2 == 0:
+        value += 1
+
+    return value
 
 
+def to_rgb(image):
+    """
+    Mengubah input PIL / numpy menjadi RGB uint8.
+    """
 
-def apply_filter(image, filter_type="Gaussian Filter", kernel_size=5):
-    arr = to_rgb(image)
-    k = _odd(kernel_size)
-    if filter_type == "Mean Filter":
-        return cv2.blur(arr, (k, k))
-    if filter_type == "Median Filter":
-        return cv2.medianBlur(arr, k)
-    if filter_type == "Gaussian Filter":
-        return cv2.GaussianBlur(arr, (k, k), 0)
-    raise ValueError(f"Filter tidak dikenal: {filter_type}")
+    if isinstance(image, Image.Image):
+        image = image.convert("RGB")
+        return np.asarray(image, dtype=np.uint8)
+
+    image = np.asarray(image)
+
+    if image.ndim == 2:
+        image = cv2.cvtColor(
+            image.astype(np.uint8),
+            cv2.COLOR_GRAY2RGB
+        )
+
+    elif image.ndim == 3:
+
+        if image.shape[2] == 4:
+            image = image[:, :, :3]
+
+        elif image.shape[2] == 1:
+            image = np.repeat(image, 3, axis=2)
+
+    image = np.clip(image, 0, 255).astype(np.uint8)
+
+    return image
 
 
-def _hair_mask_rgb(arr, kernel_size=17, threshold=12):
-    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-    k = _odd(kernel_size, 9)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
-    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
-    _, mask = cv2.threshold(blackhat, int(threshold), 255, cv2.THRESH_BINARY)
-    # Prefer thin elongated structures, reduce small texture noise.
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-    return cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1), blackhat
+def _resize_if_needed(image, max_side=700):
+    """
+    Resize untuk mempercepat proses.
+    """
+
+    h, w = image.shape[:2]
+
+    largest = max(h, w)
+
+    if largest <= max_side:
+        return image, 1.0
+
+    scale = max_side / largest
+
+    new_w = int(w * scale)
+    new_h = int(h * scale)
+
+    resized = cv2.resize(
+        image,
+        (new_w, new_h),
+        interpolation=cv2.INTER_AREA
+    )
+
+    return resized, scale
 
 
-def hair_removal_steps(image, kernel_size=17, threshold=12, inpaint_radius=3):
-    arr = to_rgb(image)
-    mask, blackhat = _hair_mask_rgb(arr, kernel_size, threshold)
-    removed = cv2.inpaint(arr, mask, int(inpaint_radius), cv2.INPAINT_TELEA)
+def _restore_size(image, original_shape):
+    """
+    Mengembalikan ukuran citra ke ukuran asli.
+    """
+
+    h, w = original_shape[:2]
+
+    if image.shape[:2] != (h, w):
+
+        image = cv2.resize(
+            image,
+            (w, h),
+            interpolation=cv2.INTER_NEAREST
+        )
+
+    return image
+
+
+# ============================================================
+# FILTERING
+# ============================================================
+
+def apply_filter(
+    image,
+    filter_type="Gaussian Filter",
+    kernel_size=5,
+    sigma=1.0
+):
+    """
+    Mean, Median, Gaussian filtering.
+    """
+
+    rgb = to_rgb(image)
+
+    kernel_size = _odd(kernel_size)
+
+    if filter_type in ["Mean Filter", "Mean"]:
+
+        filtered = cv2.blur(
+            rgb,
+            (kernel_size, kernel_size)
+        )
+
+    elif filter_type in ['Median Filter', 'Median']:
+
+        filtered = cv2.medianBlur(
+            rgb,
+            kernel_size
+        )
+
+    elif filter_type in ['Gaussian Filter', 'Gaussian']:
+
+        filtered = cv2.GaussianBlur(
+            rgb,
+            (kernel_size, kernel_size),
+            sigmaX=float(sigma),
+            sigmaY=float(sigma)
+        )
+
+    else:
+
+        filtered = rgb.copy()
+
+    return filtered
+
+
+def difference_image(original, processed):
+    """
+    Menghasilkan visualisasi perbedaan antara original dan hasil filter.
+    """
+
+    original = to_rgb(original)
+    processed = to_rgb(processed)
+
+    diff = cv2.absdiff(
+        original,
+        processed
+    )
+
+    return diff
+
+
+# ============================================================
+# HAIR DETECTION
+# ============================================================
+
+def detect_hair(
+    image,
+    kernel_size=17,
+    threshold=10,
+    expansion=1
+):
+    """
+    Deteksi kandidat rambut gelap menggunakan Black-hat
+    dan filter struktur garis.
+
+    Output:
+        hair_mask
+        blackhat
+    """
+
+    rgb = to_rgb(image)
+
+    gray = cv2.cvtColor(
+        rgb,
+        cv2.COLOR_RGB2GRAY
+    )
+
+    kernel_size = _odd(kernel_size, 5)
+
+    blackhat_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        (kernel_size, kernel_size)
+    )
+
+    blackhat = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_BLACKHAT,
+        blackhat_kernel
+    )
+
+    _, candidate = cv2.threshold(
+        blackhat,
+        int(threshold),
+        255,
+        cv2.THRESH_BINARY
+    )
+
+    # ========================================================
+    # DETEKSI GARIS DENGAN MULTI-ORIENTASI
+    # ========================================================
+
+    line_masks = []
+
+    line_length = max(15, kernel_size)
+
+    for angle in [0, 45, 90, 135]:
+
+        line_kernel = np.zeros(
+            (line_length, line_length),
+            dtype=np.uint8
+        )
+
+        cv2.line(
+            line_kernel,
+            (0, line_length // 2),
+            (line_length - 1, line_length // 2),
+            1,
+            thickness=1
+        )
+
+        if angle != 0:
+
+            rotation = cv2.getRotationMatrix2D(
+                (
+                    line_length // 2,
+                    line_length // 2
+                ),
+                angle,
+                1.0
+            )
+
+            line_kernel = cv2.warpAffine(
+                line_kernel,
+                rotation,
+                (line_length, line_length),
+                flags=cv2.INTER_NEAREST
+            )
+
+        directional = cv2.morphologyEx(
+            candidate,
+            cv2.MORPH_OPEN,
+            line_kernel
+        )
+
+        line_masks.append(directional)
+
+    directional_mask = np.maximum.reduce(
+        line_masks
+    )
+
+    mask = cv2.bitwise_or(
+        candidate,
+        directional_mask
+    )
+
+    # ========================================================
+    # FILTER KOMPONEN
+    # ========================================================
+
+    n_labels, labels, stats, centroids = (
+        cv2.connectedComponentsWithStats(
+            mask,
+            connectivity=8
+        )
+    )
+
+    filtered_mask = np.zeros_like(mask)
+
+    h, w = gray.shape
+
+    min_length = max(
+        10,
+        int(min(h, w) * 0.015)
+    )
+
+    for i in range(1, n_labels):
+
+        x, y, cw, ch, area = stats[i]
+
+        longest = max(cw, ch)
+        shortest = max(1, min(cw, ch))
+
+        aspect_ratio = longest / shortest
+
+        # Rambut biasanya berupa struktur memanjang.
+        if (
+            longest >= min_length
+            and aspect_ratio >= 2.0
+            and area <= longest * 12
+        ):
+
+            filtered_mask[labels == i] = 255
+
+    # Perluasan mask agar rambut tertutup penuh.
+    if expansion > 0:
+
+        expansion_kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE,
+            (3, 3)
+        )
+
+        filtered_mask = cv2.dilate(
+            filtered_mask,
+            expansion_kernel,
+            iterations=int(expansion)
+        )
+
+    return filtered_mask, blackhat
+
+
+# ============================================================
+# HAIR REMOVAL
+# ============================================================
+
+def hair_removal_steps(
+    image,
+    kernel_size=17,
+    threshold=10,
+    expansion=1,
+    inpaint_radius=3
+):
+    """
+    Hair Removal pipeline.
+
+    Returns:
+        dictionary:
+            original
+            blackhat
+            mask
+            hair_removed
+            hair_percent
+    """
+
+    rgb = to_rgb(image)
+
+    mask, blackhat = detect_hair(
+        rgb,
+        kernel_size=kernel_size,
+        threshold=threshold,
+        expansion=expansion
+    )
+
+    # ========================================================
+    # INPAINTING
+    # ========================================================
+
+    removed = cv2.inpaint(
+        rgb,
+        mask,
+        inpaintRadius=int(inpaint_radius),
+        flags=cv2.INPAINT_TELEA
+    )
+
+    hair_pixels = np.count_nonzero(mask)
+
+    total_pixels = mask.shape[0] * mask.shape[1]
+
+    hair_percent = (
+        100.0 * hair_pixels / total_pixels
+        if total_pixels > 0
+        else 0.0
+    )
+
     return {
-        "original": arr,
-        "blackhat": cv2.normalize(blackhat, None, 0, 255, cv2.NORM_MINMAX),
+        "original": rgb,
+        "blackhat": blackhat,
         "mask": mask,
+        "hair_mask": mask,
         "hair_removed": removed,
-        "hair_percent": float((mask > 0).mean() * 100),
+        "removed": removed,
+        "hair_percent": hair_percent,
     }
 
 
-def _fill_holes(mask):
-    padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-    inv = cv2.bitwise_not(padded)
-    flood = np.zeros((padded.shape[0] + 2, padded.shape[1] + 2), np.uint8)
-    cv2.floodFill(inv, flood, (0, 0), 0)
-    return cv2.bitwise_or(padded, inv)[1:-1, 1:-1]
+# ============================================================
+# SEGMENTATION
+# ============================================================
+
+def _remove_hair_from_segmentation(
+    rgb,
+    mask,
+    hair_mask
+):
+    """
+    Mengurangi rambut yang ikut terdeteksi pada mask lesi.
+    """
+
+    if hair_mask is None:
+        return mask
+
+    # Rambut dihapus dari kandidat mask.
+    mask = cv2.bitwise_and(
+        mask,
+        cv2.bitwise_not(hair_mask)
+    )
+
+    return mask
 
 
-def segment_image(image, exclude_hair=True):
-    """Return binary lesion mask and RGB masked lesion image. This is an exploratory Otsu segmentation."""
-    arr = to_rgb(image)
-    h, w = arr.shape[:2]
-    scale = min(1.0, 512 / max(h, w))
-    small = cv2.resize(arr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA) if scale < 1 else arr.copy()
-    sh, sw = small.shape[:2]
-    if exclude_hair:
-        hmask, _ = _hair_mask_rgb(small, kernel_size=max(9, int(min(sh, sw) * 0.04)), threshold=12)
-        working = cv2.inpaint(small, hmask, 3, cv2.INPAINT_TELEA)
-    else:
-        working = small
-    gray = cv2.cvtColor(working, cv2.COLOR_RGB2GRAY)
-    gray = cv2.medianBlur(gray, 5)
-    gray = cv2.GaussianBlur(gray, (5, 5), 0)
-    # Darker pigment is the foreground candidate for dermoscopic images.
-    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    # Suppress image border artifacts and small specks.
-    border = max(2, int(min(sh, sw) * 0.015))
-    binary[:border, :] = 0
-    binary[-border:, :] = 0
-    binary[:, :border] = 0
-    binary[:, -border:] = 0
-    close_k = _odd(min(sh, sw) * 0.025, 5)
-    close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k))
-    binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, close_kernel, iterations=2)
-    binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
-    binary = _fill_holes(binary)
-    n, labels, stats, centroids = cv2.connectedComponentsWithStats(binary, 8)
-    min_area = max(1, int(sh * sw * 0.004))
-    max_area = int(sh * sw * 0.65)
-    cx, cy = sw / 2, sh / 2
-    diag = max(1, np.hypot(sw, sh) / 2)
-    candidate = []
-    for i in range(1, n):
-        area = int(stats[i, cv2.CC_STAT_AREA])
-        if area < min_area or area > max_area:
+def _center_prior(shape):
+    """
+    Prior lokasi tengah gambar.
+    Digunakan hanya sebagai pendukung, bukan penentu utama.
+    """
+
+    h, w = shape
+
+    yy, xx = np.mgrid[0:h, 0:w]
+
+    cx = w / 2.0
+    cy = h / 2.0
+
+    sigma_x = w * 0.42
+    sigma_y = h * 0.42
+
+    prior = np.exp(
+        -(
+            ((xx - cx) ** 2) / (2 * sigma_x ** 2)
+            +
+            ((yy - cy) ** 2) / (2 * sigma_y ** 2)
+        )
+    )
+
+    prior = prior.astype(np.float32)
+
+    prior = prior / (
+        prior.max() + 1e-8
+    )
+
+    return prior
+
+
+def segment_image(
+    image,
+    sensitivity=55,
+    min_area=0.01,
+    smoothing=2,
+    **kwargs
+):
+    """
+    Segmentasi lesi dermoskopi.
+
+    Output:
+        mask:
+            Lesi putih, background hitam.
+
+        segmented:
+            RGB asli dengan area di luar mask dihilangkan.
+
+    """
+
+    rgb_original = to_rgb(image)
+
+    rgb, scale = _resize_if_needed(
+        rgb_original,
+        max_side=700
+    )
+
+    h, w = rgb.shape[:2]
+
+    # ========================================================
+    # 1. COLOR SPACE
+    # ========================================================
+
+    lab = cv2.cvtColor(
+        rgb,
+        cv2.COLOR_RGB2LAB
+    )
+
+    hsv = cv2.cvtColor(
+        rgb,
+        cv2.COLOR_RGB2HSV
+    )
+
+    gray = cv2.cvtColor(
+        rgb,
+        cv2.COLOR_RGB2GRAY
+    )
+
+    l_channel, a_channel, b_channel = cv2.split(lab)
+
+    saturation = hsv[:, :, 1]
+
+    # ========================================================
+    # 2. SMOOTHING
+    # ========================================================
+
+    smooth_kernel = _odd(
+        max(3, int(smoothing) * 2 + 1)
+    )
+
+    smooth = cv2.GaussianBlur(
+        rgb,
+        (smooth_kernel, smooth_kernel),
+        0
+    )
+
+    smooth_lab = cv2.cvtColor(
+        smooth,
+        cv2.COLOR_RGB2LAB
+    )
+
+    smooth_l = smooth_lab[:, :, 0]
+
+    # ========================================================
+    # 3. DARK LESION CANDIDATES
+    # ========================================================
+
+    sens = int(
+        np.clip(sensitivity, 0, 100)
+    )
+
+    # Sensitivity semakin tinggi, threshold semakin longgar.
+    threshold_value = int(
+        110 - sens * 0.55
+    )
+
+    threshold_value = np.clip(
+        threshold_value,
+        40,
+        110
+    )
+
+    dark_mask = cv2.threshold(
+        smooth_l,
+        int(threshold_value),
+        255,
+        cv2.THRESH_BINARY_INV
+    )[1]
+
+    # ========================================================
+    # 4. COLOR DIFFERENCE
+    # ========================================================
+
+    median_l = np.median(smooth_l)
+
+    local_dark = (
+        smooth_l.astype(np.float32)
+        < median_l - (8 - sens * 0.04)
+    )
+
+    local_dark = (
+        local_dark.astype(np.uint8) * 255
+    )
+
+    # ========================================================
+    # 5. SATURATION
+    # ========================================================
+
+    saturation_threshold = max(
+        15,
+        int(30 - sens * 0.15)
+    )
+
+    saturation_mask = cv2.threshold(
+        saturation,
+        saturation_threshold,
+        255,
+        cv2.THRESH_BINARY
+    )[1]
+
+    # ========================================================
+    # 6. COMBINE
+    # ========================================================
+
+    candidate = cv2.bitwise_and(
+        dark_mask,
+        cv2.bitwise_or(
+            local_dark,
+            saturation_mask
+        )
+    )
+
+    # ========================================================
+    # 7. REMOVE HAIR
+    # ========================================================
+
+    hair_mask, _ = detect_hair(
+        rgb,
+        kernel_size=17,
+        threshold=10,
+        expansion=1
+    )
+
+    candidate = _remove_hair_from_segmentation(
+        rgb,
+        candidate,
+        hair_mask
+    )
+
+    # ========================================================
+    # 8. MORPHOLOGICAL CLEANING
+    # ========================================================
+
+    close_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        (7, 7)
+    )
+
+    candidate = cv2.morphologyEx(
+        candidate,
+        cv2.MORPH_CLOSE,
+        close_kernel,
+        iterations=2
+    )
+
+    open_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        (3, 3)
+    )
+
+    candidate = cv2.morphologyEx(
+        candidate,
+        cv2.MORPH_OPEN,
+        open_kernel,
+        iterations=1
+    )
+
+    # ========================================================
+    # 9. COMPONENT SELECTION
+    # ========================================================
+
+    n_labels, labels, stats, centroids = (
+        cv2.connectedComponentsWithStats(
+            candidate,
+            connectivity=8
+        )
+    )
+
+    min_area_pixels = max(
+        30,
+        int(float(min_area) * h * w)
+    )
+
+    center_prior = _center_prior(
+        (h, w)
+    )
+
+    candidates = []
+
+    for i in range(1, n_labels):
+
+        x, y, cw, ch, area = stats[i]
+
+        if area < min_area_pixels:
             continue
-        x, y, cw, ch = (int(stats[i, j]) for j in range(4))
-        aspect = max(cw, ch) / max(1, min(cw, ch))
-        if aspect > 9:  # hair-like component
-            continue
-        distance = np.linalg.norm(centroids[i] - np.array([cx, cy])) / diag
-        score = (area / (sh * sw)) * (1.0 - min(distance, 1.0) * 0.35)
-        candidate.append((i, score))
-    clean = np.zeros_like(binary)
-    if candidate:
-        # The largest reasonable lesion-like component, with a center-distance tie-break.
-        candidate.sort(key=lambda item: item[1], reverse=True)
-        clean[labels == candidate[0][0]] = 255
-    # Gentle contour smoothing; avoid excessive closing that can absorb hair.
-    clean = cv2.morphologyEx(clean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
-    clean = _fill_holes(clean)
-    if scale < 1:
-        clean = cv2.resize(clean, (w, h), interpolation=cv2.INTER_NEAREST)
-    segmented = cv2.bitwise_and(arr, arr, mask=clean)
-    return clean, segmented
+
+        cx, cy = centroids[i]
+
+        center_score = center_prior[
+            int(np.clip(cy, 0, h - 1)),
+            int(np.clip(cx, 0, w - 1))
+        ]
+
+        # Component dengan area cukup dan dekat pusat
+        # mendapat skor lebih tinggi.
+        score = (
+            np.sqrt(area)
+            * (0.5 + 0.5 * center_score)
+        )
+
+        candidates.append(
+            (score, i)
+        )
+
+    final_mask = np.zeros_like(
+        candidate
+    )
+
+    if candidates:
+
+        candidates.sort(
+            key=lambda item: item[0],
+            reverse=True
+        )
+
+        # Ambil komponen utama, tetapi gabungkan
+        # komponen yang berada dekat komponen utama.
+        main_id = candidates[0][1]
+
+        main_component = (
+            labels == main_id
+        ).astype(np.uint8) * 255
+
+        main_stats = stats[main_id]
+
+        mx, my, mw, mh, ma = main_stats
+
+        main_cx, main_cy = centroids[main_id]
+
+        for score, idx in candidates:
+
+            cx, cy = centroids[idx]
+
+            distance = np.sqrt(
+                (cx - main_cx) ** 2
+                +
+                (cy - main_cy) ** 2
+            )
+
+            if idx == main_id:
+
+                final_mask[
+                    labels == idx
+                ] = 255
+
+            elif distance < max(
+                w * 0.18,
+                h * 0.18
+            ):
+
+                final_mask[
+                    labels == idx
+                ] = 255
+
+    # ========================================================
+    # 10. SMOOTH MASK
+    # ========================================================
+
+    smooth_mask_kernel = _odd(
+        max(3, int(smoothing) * 2 + 1)
+    )
+
+    final_mask = cv2.medianBlur(
+        final_mask,
+        smooth_mask_kernel
+    )
+
+    final_mask = cv2.morphologyEx(
+        final_mask,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE,
+            (5, 5)
+        ),
+        iterations=1
+    )
+
+    # ========================================================
+    # 11. RESTORE ORIGINAL SIZE
+    # ========================================================
+
+    final_mask = _restore_size(
+        final_mask,
+        rgb_original.shape
+    )
+
+    final_mask = (
+        final_mask > 0
+    ).astype(np.uint8) * 255
+
+    # ========================================================
+    # 12. MASK RGB
+    # ========================================================
+
+    segmented_rgb = cv2.bitwise_and(
+        rgb_original,
+        rgb_original,
+        mask=final_mask
+    )
+
+    return final_mask, segmented_rgb
 
 
-def draw_lesion_contour(image, mask, color=(255, 0, 0), thickness=2):
-    arr = to_rgb(image).copy()
-    m = np.asarray(mask, dtype=np.uint8)
-    if m.max() <= 1:
-        m = m * 255
-    contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if contours:
-        cv2.drawContours(arr, contours, -1, color, int(thickness))
-    return arr
+# ============================================================
+# SEGMENTATION VISUALIZATION
+# ============================================================
+
+def segmentation_contour(
+    image,
+    mask,
+    color=(255, 0, 0),
+    thickness=2
+):
+    """
+    Kontur merah pada citra RGB asli.
+    """
+
+    rgb = to_rgb(image)
+
+    mask = np.asarray(
+        mask,
+        dtype=np.uint8
+    )
+
+    if mask.max() <= 1:
+        mask = mask * 255
+
+    contours, _ = cv2.findContours(
+        mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE
+    )
+
+    output = rgb.copy()
+
+    cv2.drawContours(
+        output,
+        contours,
+        -1,
+        color,
+        thickness
+    )
+
+    return output
 
 
-def enhance_image(image, clip_limit=2.0, tile_size=8):
-    arr = to_rgb(image)
-    lab = cv2.cvtColor(arr, cv2.COLOR_RGB2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=float(clip_limit), tileGridSize=(int(tile_size), int(tile_size)))
-    return cv2.cvtColor(cv2.merge((clahe.apply(l), a, b)), cv2.COLOR_LAB2RGB)
+# ============================================================
+# ENHANCEMENT
+# ============================================================
 
+def enhance_image(
+    image,
+    clip_limit=2.0,
+    tile_size=8
+):
+    """
+    CLAHE pada luminance LAB.
+    """
+
+    rgb = to_rgb(image)
+
+    tile_size = max(
+        2,
+        int(tile_size)
+    )
+
+    lab = cv2.cvtColor(
+        rgb,
+        cv2.COLOR_RGB2LAB
+    )
+
+    l_channel, a_channel, b_channel = (
+        cv2.split(lab)
+    )
+
+    clahe = cv2.createCLAHE(
+        clipLimit=float(clip_limit),
+        tileGridSize=(
+            tile_size,
+        tile_size
+    )
+    )
+
+    enhanced_l = clahe.apply(
+        l_channel
+    )
+
+    enhanced_lab = cv2.merge(
+        (
+            enhanced_l,
+            a_channel,
+            b_channel
+        )
+    )
+
+    enhanced_rgb = cv2.cvtColor(
+        enhanced_lab,
+        cv2.COLOR_LAB2RGB
+    )
+
+    return enhanced_rgb
+
+
+# ============================================================
+# GRAYSCALE
+# ============================================================
 
 def grayscale_image(image):
-    return cv2.cvtColor(to_rgb(image), cv2.COLOR_RGB2GRAY)
+    """
+    Grayscale dengan output 3-channel
+    agar kompatibel dengan Streamlit.
+    """
+
+    rgb = to_rgb(image)
+
+    gray = cv2.cvtColor(
+        rgb,
+        cv2.COLOR_RGB2GRAY
+    )
+
+    gray_rgb = cv2.cvtColor(
+        gray,
+        cv2.COLOR_GRAY2RGB
+    )
+
+    return gray_rgb
 
 
-def preprocess_image(image, method, **options):
-    arr = to_rgb(image)
+# ============================================================
+# PREPROCESS DISPATCHER
+# ============================================================
+
+def preprocess_image(
+    image,
+    method="Original",
+    **options
+):
+    """
+    Dispatcher preprocessing.
+    """
+
+    rgb = to_rgb(image)
+
     if method == "Original":
-        return arr
-    if method == "Filtering":
-        return apply_filter(arr, options.get("filter_type", "Gaussian Filter"), options.get("kernel_size", 5))
+        return rgb
+
     if method in FILTER_TYPES:
-        return apply_filter(arr, method, options.get("kernel_size", 5))
+
+        return apply_filter(
+            rgb,
+            filter_type=method,
+            kernel_size=options.get(
+                "kernel_size", 5
+            ),
+            sigma=options.get(
+                "sigma", 1.0
+            )
+        )
+
+    if method == "Mean Filter":
+
+        return apply_filter(
+            rgb,
+            "Mean Filter",
+            options.get("kernel_size", 5)
+        )
+
+    if method == "Median Filter":
+
+        return apply_filter(
+            rgb,
+            "Median Filter",
+            options.get("kernel_size", 5)
+        )
+
+    if method == "Gaussian Filter":
+
+        return apply_filter(
+            rgb,
+            "Gaussian Filter",
+            options.get("kernel_size", 5),
+            options.get("sigma", 1.0)
+        )
+
     if method == "Segmentation & Masking":
-        return segment_image(arr)[1]
+
+        mask, segmented = segment_image(
+            rgb,
+            sensitivity=options.get(
+                "sensitivity", 55
+            ),
+            min_area=options.get(
+                "min_area", 0.01
+            ),
+            smoothing=options.get(
+                "smoothing", 2
+            )
+        )
+
+        return segmented
+
     if method == "Enhancement":
-        return enhance_image(arr, options.get("clip_limit", 2.0), options.get("tile_size", 8))
+
+        return enhance_image(
+            rgb,
+            clip_limit=options.get(
+                "clip_limit", 2.0
+            ),
+            tile_size=options.get(
+                "tile_size", 8
+            )
+        )
+
     if method == "Hair Removal":
-        return hair_removal_steps(arr, options.get("kernel_size", 17), options.get("threshold", 12), options.get("inpaint_radius", 3))["hair_removed"]
+
+        result = hair_removal_steps(
+            rgb,
+            kernel_size=options.get(
+                "kernel_size", 17
+            ),
+            threshold=options.get(
+                "threshold", 10
+            ),
+            expansion=options.get(
+                "expansion", 1
+            ),
+            inpaint_radius=options.get(
+                "inpaint_radius", 3
+            )
+        )
+
+        return result["hair_removed"]
+
     if method == "Grayscale":
-        gray = grayscale_image(arr)
-        return cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
-    raise ValueError(f"Metode tidak dikenal: {method}")
+
+        return grayscale_image(rgb)
+
+    return rgb
