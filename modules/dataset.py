@@ -1,14 +1,17 @@
 
-"""Dataset loader untuk DermaCNN - ISIC 2018.
+"""Dataset loader DermaCNN - ISIC 2018.
 
 Mendukung:
-- CSV Ground Truth ISIC
-- Klasifikasi 3 kelas: MEL, NV, BKL
-- Pencarian gambar otomatis dalam folder repository
-- Pencocokan image ID dengan berbagai ekstensi
+- Ground Truth CSV ISIC
+- 3 kelas: MEL, NV, BKL
+- Pencarian gambar otomatis
+- Pencocokan image ID
+- Label dari CSV
 - Fallback label dari nama file
+- Compatibility alias untuk app.py
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -22,17 +25,16 @@ from PIL import Image
 
 CLASS_CODES = ["MEL", "NV", "BKL"]
 
+# Alias yang mungkin digunakan app.py
+CLASSES = CLASS_CODES
+
 CLASS_NAMES = {
     "MEL": "Melanoma",
     "NV": "Melanocytic Nevus",
     "BKL": "Benign Keratosis-like Lesion",
 }
 
-IMAGE_EXTENSIONS = {
-    ".jpg",
-    ".jpeg",
-    ".png",
-}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 ID_COLUMNS = [
     "image",
@@ -48,8 +50,8 @@ SKIP_DIRS = {
     "node_modules",
     "venv",
     ".venv",
-    ".streamlit",
     ".pytest_cache",
+    ".mypy_cache",
 }
 
 
@@ -57,95 +59,97 @@ SKIP_DIRS = {
 # DIREKTORI
 # ============================================================
 
-# Root repository
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Direktori dataset utama
 DATASET_DIR = REPO_ROOT / "dataset"
 
-# Kandidat lokasi folder gambar ISIC
-IMAGE_DIR_CANDIDATES = [
-    REPO_ROOT / "ISIC2018_Task3_Training_Input",
-    REPO_ROOT / "dataset" / "ISIC2018_Task3_Training_Input",
-    REPO_ROOT / "data" / "ISIC2018_Task3_Training_Input",
-    REPO_ROOT / "dataset" / "images",
-    REPO_ROOT / "data" / "images",
-    REPO_ROOT,
-]
+CSV_FILENAME = "ISIC2018_Task3_Training_GroundTruth.csv"
 
-# Kandidat CSV Ground Truth
-CSV_CANDIDATES = [
-    REPO_ROOT / "ISIC2018_Task3_Training_GroundTruth.csv",
-    REPO_ROOT / "dataset" / "ISIC2018_Task3_Training_GroundTruth.csv",
-    REPO_ROOT / "data" / "ISIC2018_Task3_Training_GroundTruth.csv",
-]
-
-
-# Nama file boleh memiliki prefix kelas
-# Contoh:
-# MEL_ISIC_0024310.jpg
-# NV_ISIC_0024310.jpg
-# BKL_ISIC_0024310.jpg
-_PREFIX_RE = re.compile(
+PREFIX_RE = re.compile(
     r"^(MEL|NV|BKL)_",
     re.IGNORECASE,
 )
 
 
 # ============================================================
-# HELPER DIREKTORI
+# NORMALISASI IMAGE ID
+# ============================================================
+
+def normalize_image_id(value):
+    """Normalisasi ID agar CSV dan nama file dapat dicocokkan."""
+
+    if value is None:
+        return ""
+
+    value = str(value).strip()
+
+    if value.lower() in {"", "nan", "none"}:
+        return ""
+
+    value = Path(value).stem
+
+    value = PREFIX_RE.sub("", value)
+
+    return value.strip()
+
+
+# ============================================================
+# ROOT PENCARIAN
 # ============================================================
 
 def search_roots():
-    """Mengembalikan direktori pencarian dataset tanpa duplikasi."""
-
-    roots = []
+    """Mencari direktori yang mungkin berisi dataset."""
 
     candidates = [
         REPO_ROOT,
         REPO_ROOT / "dataset",
         REPO_ROOT / "data",
+        REPO_ROOT / "images",
         REPO_ROOT / "ISIC2018_Task3_Training_Input",
         REPO_ROOT / "dataset" / "ISIC2018_Task3_Training_Input",
         REPO_ROOT / "data" / "ISIC2018_Task3_Training_Input",
         REPO_ROOT.parent / "ISIC2018_Task3_Training_Input",
     ]
 
+    roots = []
+    seen = set()
+
     for folder in candidates:
+
         folder = Path(folder)
 
-        if folder.exists() and folder.is_dir():
-            if folder not in roots:
-                roots.append(folder)
+        if not folder.is_dir():
+            continue
+
+        try:
+            resolved = folder.resolve()
+        except Exception:
+            resolved = folder
+
+        if resolved in seen:
+            continue
+
+        seen.add(resolved)
+        roots.append(folder)
 
     return roots
 
 
-def get_dataset_directory():
-    """Mengambil folder dataset gambar yang tersedia."""
-
-    for folder in IMAGE_DIR_CANDIDATES:
-        if folder.exists() and folder.is_dir():
-            return folder
-
-    return REPO_ROOT
-
-
 # ============================================================
-# SCAN FILE
+# WALK DIRECTORY
 # ============================================================
 
 def _walk(root):
-    """Iterasi file secara rekursif dengan menghindari folder yang tidak perlu."""
+    """Iterasi direktori secara aman."""
 
     root = Path(root)
 
     if not root.exists() or not root.is_dir():
         return
 
-    for current_root, dirs, files in __import__("os").walk(root):
+    for current_root, dirs, files in os.walk(root):
 
-        # Hilangkan folder yang tidak perlu dipindai
+        # Jangan masuk folder yang tidak diperlukan
         dirs[:] = [
             directory
             for directory in dirs
@@ -158,20 +162,23 @@ def _walk(root):
             yield current_root / filename
 
 
+# ============================================================
+# SCAN GAMBAR
+# ============================================================
+
 def scan_images(roots=None):
-    """Mengambil seluruh file gambar dari direktori dataset."""
+    """Mencari seluruh gambar yang tersedia."""
 
     paths = []
+    visited = set()
 
     selected_roots = roots if roots is not None else search_roots()
-
-    visited = set()
 
     for root in selected_roots:
 
         root = Path(root)
 
-        if not root.exists():
+        if not root.is_dir():
             continue
 
         for path in _walk(root):
@@ -182,7 +189,10 @@ def scan_images(roots=None):
             if path.suffix.lower() not in IMAGE_EXTENSIONS:
                 continue
 
-            resolved = path.resolve()
+            try:
+                resolved = path.resolve()
+            except Exception:
+                resolved = path
 
             if resolved in visited:
                 continue
@@ -190,7 +200,7 @@ def scan_images(roots=None):
             visited.add(resolved)
             paths.append(path)
 
-    return sorted(paths)
+    return sorted(paths, key=lambda p: p.name.lower())
 
 
 # ============================================================
@@ -198,38 +208,99 @@ def scan_images(roots=None):
 # ============================================================
 
 def build_image_map(roots=None):
-    """Membuat mapping image ID ke lokasi file.
-
-    Contoh:
-    ISIC_0024310.jpg
-
-    akan memiliki mapping:
-    ISIC_0024310 -> path gambar
-
-    Jika nama gambar:
-    MEL_ISIC_0024310.jpg
-
-    maka mapping:
-    MEL_ISIC_0024310 -> path
-    ISIC_0024310 -> path
-    """
+    """Mapping image ID -> path gambar."""
 
     image_map = {}
 
     for path in scan_images(roots):
 
-        image_id = path.stem
+        original_id = path.stem
+        normalized_id = normalize_image_id(original_id)
 
-        # Mapping nama asli
-        image_map.setdefault(image_id, path)
+        # ID asli
+        image_map.setdefault(original_id, path)
 
-        # Mapping nama tanpa prefix kelas
-        short_id = _PREFIX_RE.sub("", image_id)
-
-        if short_id != image_id:
-            image_map.setdefault(short_id, path)
+        # ID tanpa prefix kelas
+        if normalized_id:
+            image_map.setdefault(normalized_id, path)
 
     return image_map
+
+
+# ============================================================
+# PENCARIAN CSV
+# ============================================================
+
+def find_ground_truth_csvs():
+    """Mencari CSV Ground Truth ISIC."""
+
+    found = []
+    visited = set()
+
+    # Kandidat utama
+    candidates = [
+        REPO_ROOT / CSV_FILENAME,
+        REPO_ROOT / "dataset" / CSV_FILENAME,
+        REPO_ROOT / "data" / CSV_FILENAME,
+        REPO_ROOT / "ISIC2018_Task3_Training_GroundTruth.csv",
+    ]
+
+    # CSV kandidat tambahan dari folder repository
+    for root in search_roots():
+
+        for path in _walk(root):
+
+            if not path.is_file():
+                continue
+
+            if path.suffix.lower() != ".csv":
+                continue
+
+            candidates.append(path)
+
+    for path in candidates:
+
+        path = Path(path)
+
+        if not path.is_file():
+            continue
+
+        try:
+            resolved = path.resolve()
+        except Exception:
+            resolved = path
+
+        if resolved in visited:
+            continue
+
+        visited.add(resolved)
+
+        try:
+            columns = set(
+                pd.read_csv(path, nrows=0)
+                .columns
+                .astype(str)
+                .str.strip()
+            )
+        except Exception:
+            continue
+
+        # CSV harus memiliki kolom kelas dan ID gambar
+        if (
+            set(CLASS_CODES).issubset(columns)
+            and any(column in columns for column in ID_COLUMNS)
+        ):
+            found.append(path)
+
+    # Prioritas Ground Truth ISIC Training
+    found.sort(
+        key=lambda path: (
+            "training" not in path.name.lower(),
+            path.name.lower(),
+        )
+    )
+
+    return found
 
 
 # ============================================================
@@ -237,31 +308,28 @@ def build_image_map(roots=None):
 # ============================================================
 
 def labels_from_filenames(paths):
-    """Mengambil label dari prefix nama file.
-
-    Contoh:
-    MEL_ISIC_001.jpg -> MEL
-    NV_ISIC_002.jpg   -> NV
-    BKL_ISIC_003.jpg  -> BKL
-    """
+    """Membaca label dari prefix nama file."""
 
     rows = []
 
     for path in paths:
 
-        match = _PREFIX_RE.match(path.stem)
+        match = PREFIX_RE.match(path.stem)
 
         if not match:
             continue
 
-        class_code = match.group(1).upper()
+        label = match.group(1).upper()
 
-        image_id = path.stem[match.end():]
+        image_id = normalize_image_id(path.stem)
+
+        if not image_id:
+            continue
 
         rows.append({
             "image_id": image_id,
-            "label": class_code,
-            "source": "nama file",
+            "label": label,
+            "source": "filename",
         })
 
     return pd.DataFrame(
@@ -271,112 +339,31 @@ def labels_from_filenames(paths):
 
 
 # ============================================================
-# GROUND TRUTH CSV
-# ============================================================
-
-def find_ground_truth_csvs():
-    """Mencari CSV Ground Truth yang berisi MEL, NV, dan BKL."""
-
-    found = []
-
-    # Prioritaskan kandidat CSV yang diketahui
-    for path in CSV_CANDIDATES:
-
-        if not path.exists() or not path.is_file():
-            continue
-
-        try:
-            columns = set(
-                pd.read_csv(path, nrows=0)
-                .columns
-                .astype(str)
-                .str.strip()
-            )
-
-        except Exception:
-            continue
-
-        if (
-            set(CLASS_CODES).issubset(columns)
-            and columns.intersection(ID_COLUMNS)
-        ):
-            found.append(path)
-
-    # Cari CSV lainnya jika belum ditemukan
-    if not found:
-
-        for root in search_roots():
-
-            for path in _walk(root):
-
-                if not path.is_file():
-                    continue
-
-                if path.suffix.lower() != ".csv":
-                    continue
-
-                if path in found:
-                    continue
-
-                try:
-                    columns = set(
-                        pd.read_csv(path, nrows=0)
-                        .columns
-                        .astype(str)
-                        .str.strip()
-                    )
-
-                except Exception:
-                    continue
-
-                if (
-                    set(CLASS_CODES).issubset(columns)
-                    and columns.intersection(ID_COLUMNS)
-                ):
-                    found.append(path)
-
-    # CSV training diprioritaskan
-    found = sorted(
-        set(found),
-        key=lambda path: (
-            "training" not in path.name.lower(),
-            path.name.lower(),
-        ),
-    )
-
-    return found
-
-
-# ============================================================
-# LOAD LABEL
+# LOAD LABEL CSV
 # ============================================================
 
 def load_labels(csv_paths=None):
-    """Menghasilkan DataFrame:
+    """Mengambil label dari Ground Truth ISIC.
 
-    image_id | label | source
-
-    Label utama diperoleh dari Ground Truth CSV.
-    Label fallback berasal dari prefix nama file.
+    Output:
+        image_id
+        label
+        source
     """
 
-    csv_paths = (
-        csv_paths
-        if csv_paths is not None
-        else find_ground_truth_csvs()
-    )
+    if csv_paths is None:
+        csv_paths = find_ground_truth_csvs()
 
     frames = []
 
     # --------------------------------------------------------
-    # Baca CSV Ground Truth
+    # CSV Ground Truth
     # --------------------------------------------------------
 
-    for path in csv_paths:
+    for csv_path in csv_paths:
 
         try:
-            source = pd.read_csv(path)
-
+            source = pd.read_csv(csv_path)
         except Exception:
             continue
 
@@ -384,9 +371,8 @@ def load_labels(csv_paths=None):
             source.columns
             .astype(str)
             .str.strip()
-        )
+            )
 
-        # Cari kolom ID gambar
         id_column = next(
             (
                 column
@@ -396,46 +382,54 @@ def load_labels(csv_paths=None):
             None,
         )
 
-        # Pastikan CSV memiliki kolom yang dibutuhkan
         if id_column is None:
             continue
 
         if not set(CLASS_CODES).issubset(source.columns):
             continue
 
-        # Konversi label menjadi angka
+        # Konversi kolom kelas menjadi numeric
         onehot = (
             source[CLASS_CODES]
             .apply(pd.to_numeric, errors="coerce")
             .fillna(0)
-            .eq(1)
         )
 
-        # Hanya ambil baris dengan tepat satu kelas
+        # Satu kelas harus bernilai 1
+        onehot = onehot.eq(1)
+
+        # Hindari label ambigu
         valid = onehot.sum(axis=1) == 1
 
         if not valid.any():
             continue
 
-        image_ids = (
+        valid_ids = (
             source.loc[valid, id_column]
             .astype(str)
-            .str.strip()
-            .map(lambda value: Path(value).stem)
+            .map(normalize_image_id)
         )
 
-        labels = onehot.loc[valid].idxmax(axis=1)
+        valid_labels = (
+            onehot.loc[valid]
+            .idxmax(axis=1)
+        )
 
         frame = pd.DataFrame({
-            "image_id": image_ids,
-            "label": labels,
-            "source": Path(path).name,
+            "image_id": valid_ids,
+            "label": valid_labels,
+            "source": Path(csv_path).name,
         })
 
-        frames.append(frame)
+        frame = frame[
+            frame["image_id"].astype(str).str.len() > 0
+        ]
+
+        if not frame.empty:
+            frames.append(frame)
 
     # --------------------------------------------------------
-    # Fallback label dari nama file
+    # Fallback dari nama file
     # --------------------------------------------------------
 
     filename_labels = labels_from_filenames(
@@ -447,11 +441,14 @@ def load_labels(csv_paths=None):
         known_ids = set()
 
         if frames:
+
+            existing = pd.concat(
+                frames,
+                ignore_index=True,
+            )
+
             known_ids = set(
-                pd.concat(
-                    frames,
-                    ignore_index=True,
-                )["image_id"]
+                existing["image_id"]
             )
 
         filename_labels = filename_labels[
@@ -462,21 +459,15 @@ def load_labels(csv_paths=None):
             frames.append(filename_labels)
 
     # --------------------------------------------------------
-    # Gabungkan
+    # Gabungkan hasil
     # --------------------------------------------------------
-
-    frames = [
-        frame
-        for frame in frames
-        if not frame.empty
-    ]
 
     if not frames:
 
         raise FileNotFoundError(
-            "Label dataset tidak ditemukan.\n\n"
-            "Pastikan CSV Ground Truth ISIC 2018 tersedia "
-            "atau gambar memiliki prefix MEL_, NV_, atau BKL_."
+            "Ground Truth tidak ditemukan.\n"
+            "Pastikan CSV ISIC 2018 Training Ground Truth "
+            "berada di repository."
         )
 
     labels = pd.concat(
@@ -484,16 +475,12 @@ def load_labels(csv_paths=None):
         ignore_index=True,
     )
 
-    # Hapus ID kosong
-    labels = labels[
-        labels["image_id"].notna()
-    ]
+    labels["image_id"] = (
+        labels["image_id"]
+        .astype(str)
+        .map(normalize_image_id)
+    )
 
-    labels = labels[
-        labels["image_id"].astype(str).str.lower() != "nan"
-    ]
-
-    # Normalisasi label
     labels["label"] = (
         labels["label"]
         .astype(str)
@@ -501,14 +488,18 @@ def load_labels(csv_paths=None):
         .str.upper()
     )
 
-    # Hanya 3 kelas yang digunakan
+    # Hanya kelas yang digunakan
     labels = labels[
         labels["label"].isin(CLASS_CODES)
     ]
 
-    # Hindari duplikasi image ID
+    labels = labels[
+        labels["image_id"].astype(str).str.len() > 0
+    ]
+
+    # Hapus ID duplikat
     labels = labels.drop_duplicates(
-        subset="image_id",
+        subset=["image_id"],
         keep="first",
     )
 
@@ -516,15 +507,11 @@ def load_labels(csv_paths=None):
 
 
 # ============================================================
-# LOAD DATASET INDEX
+# LOAD DATASET
 # ============================================================
 
 def load_dataset_index():
-    """Menghasilkan index gambar yang benar-benar tersedia.
-
-    Output:
-    image_id | path | label | class_name
-    """
+    """Membuat dataset index gambar valid."""
 
     labels = load_labels()
 
@@ -533,13 +520,13 @@ def load_dataset_index():
     if not image_map:
 
         raise FileNotFoundError(
-            "Tidak ada file gambar yang ditemukan.\n\n"
-            "Pastikan gambar ISIC berada di repository "
-            "atau folder dataset."
+            "Tidak ditemukan gambar ISIC.\n"
+            "Pastikan file JPG, JPEG, atau PNG berada "
+            "di dalam repository atau folder dataset."
         )
 
     # --------------------------------------------------------
-    # Cocokkan ID CSV dengan gambar
+    # Cocokkan ID gambar dengan file yang tersedia
     # --------------------------------------------------------
 
     labels = labels[
@@ -549,14 +536,14 @@ def load_dataset_index():
     if labels.empty:
 
         raise ValueError(
-            "Gambar berhasil ditemukan, tetapi ID gambar "
-            "tidak cocok dengan CSV Ground Truth.\n\n"
-            "Contoh ID CSV harus cocok dengan nama file "
-            "ISIC tanpa ekstensi."
+            "Gambar ditemukan tetapi ID tidak cocok dengan "
+            "Ground Truth CSV.\n"
+            "Periksa nama file gambar dan kolom image "
+            "di CSV."
         )
 
     # --------------------------------------------------------
-    # Path gambar
+    # Mapping path
     # --------------------------------------------------------
 
     labels["path"] = labels["image_id"].map(
@@ -564,7 +551,7 @@ def load_dataset_index():
     )
 
     # --------------------------------------------------------
-    # Nama kelas
+    # Mapping nama kelas
     # --------------------------------------------------------
 
     labels["class_name"] = labels["label"].map(
@@ -572,16 +559,19 @@ def load_dataset_index():
     )
 
     # --------------------------------------------------------
-    # Validasi path
+    # Validasi file
     # --------------------------------------------------------
 
     labels = labels[
         labels["path"].map(
-            lambda path: Path(path).exists()
+            lambda path: Path(path).is_file()
         )
     ]
 
-    # Output final
+    # --------------------------------------------------------
+    # Dataset final
+    # --------------------------------------------------------
+
     return labels[
         [
             "image_id",
@@ -593,17 +583,19 @@ def load_dataset_index():
 
 
 # ============================================================
-# CLASS SUMMARY
+# SUMMARY KELAS
 # ============================================================
 
 def class_summary(df):
-    """Menghitung jumlah gambar per kelas."""
+    """Menghitung jumlah gambar setiap kelas."""
 
-    if (
-        df is None
-        or df.empty
-        or "label" not in df.columns
-    ):
+    if df is None or df.empty:
+        return {
+            code: 0
+            for code in CLASS_CODES
+        }
+
+    if "label" not in df.columns:
         return {
             code: 0
             for code in CLASS_CODES
@@ -622,7 +614,7 @@ def class_summary(df):
 # ============================================================
 
 def sample_image(path):
-    """Membuka gambar dengan aman sebagai RGB."""
+    """Membaca gambar dan mengubahnya menjadi RGB."""
 
     try:
 
@@ -639,18 +631,11 @@ def sample_image(path):
 
 
 # ============================================================
-# SAMPLE PER CLASS
+# SAMPLE PER KELAS
 # ============================================================
 
 def sample_for_class(df, code):
-    """Mengambil satu gambar valid dari kelas tertentu.
-
-    Return:
-        (PIL image, image_id)
-
-    Jika gambar tidak ditemukan:
-        (None, None)
-    """
+    """Mengambil satu gambar valid dari kelas."""
 
     if df is None or df.empty:
         return None, None
@@ -678,11 +663,11 @@ def sample_for_class(df, code):
 
 
 # ============================================================
-# FILTER DATASET
+# FILTER KELAS
 # ============================================================
 
 def filter_class(df, code):
-    """Mengambil seluruh gambar dari kelas tertentu."""
+    """Mengambil gambar berdasarkan kelas."""
 
     if df is None or df.empty:
         return pd.DataFrame()
@@ -695,46 +680,57 @@ def filter_class(df, code):
     ].reset_index(drop=True)
 
 
+# ============================================================
+# KELAS YANG TERSEDIA
+# ============================================================
+
 def get_available_classes(df):
     """Mengembalikan kelas yang memiliki gambar."""
-
-    if df is None or df.empty:
-        return []
 
     counts = class_summary(df)
 
     return [
         code
         for code in CLASS_CODES
-        if counts[code] > 0
+        if counts.get(code, 0) > 0
     ]
 
 
 # ============================================================
-# DATASET STATUS
+# STATUS DATASET
 # ============================================================
 
 def dataset_status(df):
-    """Ringkasan kondisi dataset."""
-
-    if df is None or df.empty:
-
-        return {
-            "total_images": 0,
-            "total_classes": 0,
-            "classes": class_summary(df),
-        }
+    """Ringkasan status dataset."""
 
     counts = class_summary(df)
 
-    available = [
+    available_classes = [
         code
-        for code, count in counts.items()
-        if count > 0
+        for code in CLASS_CODES
+        if counts.get(code, 0) > 0
     ]
 
+    total_images = (
+        int(len(df))
+        if df is not None
+        else 0
+    )
+
     return {
-        "total_images": int(len(df)),
-        "total_classes": int(len(available)),
+        "total_images": total_images,
+        "total_classes": len(available_classes),
         "classes": counts,
     }
+
+
+# ============================================================
+# COMPATIBILITY ALIASES
+# ============================================================
+# Alias untuk app.py yang menggunakan nama berbeda.
+
+CLASSES = CLASS_CODES
+
+load_dataset = load_dataset_index
+load_data = load_dataset_index
+get_dataset = load_dataset_index
