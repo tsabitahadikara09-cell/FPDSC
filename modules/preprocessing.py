@@ -219,28 +219,17 @@ def apply_filter(
     filter_type="Gaussian Filter",
     kernel_size=5
 ):
-    """
-    Mean, Median, atau Gaussian Filter.
-
-    Return:
-        RGB uint8 image.
-    """
-
     arr = to_rgb(image)
     k = _odd(kernel_size)
 
-    if filter_type == "Mean Filter':
+    if filter_type == "Mean Filter":
         return cv2.blur(arr, (k, k))
 
     elif filter_type == "Median Filter":
         return cv2.medianBlur(arr, k)
 
     elif filter_type == "Gaussian Filter":
-        return cv2.GaussianBlur(
-            arr,
-            (k, k),
-            sigmaX=0
-        )
+        return cv2.GaussianBlur(arr, (k, k), 0)
 
     else:
         raise ValueError(
