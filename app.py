@@ -221,7 +221,8 @@ elif page == "Filtering":
         sigma = st.slider("Sigma Gaussian", 0.1, 3.0, 1.0, 0.1) if method == "Gaussian Filter" else 1.0
         filtered = apply_filter(current_image, filter_type=method, kernel_size=kernel, sigma=sigma)
         c1, c2 = st.columns(2)
-        show_image(current_image, f"Original — {current_id}")
+        with c1:
+            show_image(current_image, f"Original — {current_id}")
         with c2:
             show_image(filtered, f"{method} | Kernel {kernel}")
         st.caption(f"Kelas: {current_label}")
