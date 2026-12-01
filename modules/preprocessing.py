@@ -217,7 +217,9 @@ def detect_hair(image, kernel_size=17, threshold=10, expansion=1):
     )
     mask = np.zeros((h, w), dtype=np.uint8)
     if lines is not None:
-        for line in lines[:, 0, :]:
+        # OpenCV versions may return Hough lines as (N, 1, 4) or (N, 4).
+        # Flatten both layouts safely to avoid IndexError.
+        for line in np.asarray(lines).reshape(-1, 4):
             x1, y1, x2, y2 = map(int, line)
             length = float(np.hypot(x2 - x1, y2 - y1))
             if length >= min_length:
@@ -380,7 +382,7 @@ def segment_image(image, sensitivity=None, min_area=None, smoothing=None, return
                                 cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
 
     # Keep a lesion-sized component; avoid tiny noise and components touching all image borders.
-    n, labels, stats, centers = cv2.connectedComponentsWithStats(otsu_dark, 8)
+    n, labels, stats, centers = cv2.connectedComponentsWithStats(otsu_dark, connectivity=8)
     candidates = []
     total = h * w
     for idx in range(1, n):
