@@ -1,8 +1,9 @@
-"""Backend hair removal menggunakan deteksi rambut dan inpainting."""
+"""Backend hair removal menggunakan deteksi rambut selektif dan inpainting."""
 import cv2
 import numpy as np
 from .common import to_rgb
 from .hair_detection import detect_hair
+
 
 def hair_removal_steps(
     image,
@@ -11,18 +12,11 @@ def hair_removal_steps(
     expansion=1,
     inpaint_radius=3
 ):
-    """
-    Hair Removal pipeline.
+    """Menjalankan deteksi rambut dan rekonstruksi area rambut.
 
-    Returns:
-        dictionary:
-            original
-            blackhat
-            mask
-            hair_removed
-            hair_percent
+    Struktur dictionary keluaran dipertahankan agar tetap kompatibel dengan
+    app.py yang sudah ada.
     """
-
     rgb = to_rgb(image)
 
     mask, blackhat = detect_hair(
@@ -32,21 +26,20 @@ def hair_removal_steps(
         expansion=expansion
     )
 
-    # ========================================================
-    # INPAINTING
-    # ========================================================
+    # Jangan melakukan inpainting bila tidak ada kandidat rambut.
+    if np.any(mask):
+        radius = max(1, min(5, int(inpaint_radius)))
+        removed = cv2.inpaint(
+            rgb,
+            mask,
+            inpaintRadius=radius,
+            flags=cv2.INPAINT_TELEA
+        )
+    else:
+        removed = rgb.copy()
 
-    removed = cv2.inpaint(
-        rgb,
-        mask,
-        inpaintRadius=int(inpaint_radius),
-        flags=cv2.INPAINT_TELEA
-    )
-
-    hair_pixels = np.count_nonzero(mask)
-
-    total_pixels = mask.shape[0] * mask.shape[1]
-
+    hair_pixels = int(np.count_nonzero(mask))
+    total_pixels = int(mask.shape[0] * mask.shape[1])
     hair_percent = (
         100.0 * hair_pixels / total_pixels
         if total_pixels > 0
