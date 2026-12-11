@@ -439,25 +439,79 @@ elif page == "Filtering":
 # SEGMENTATION / MASKING
 # ============================================================
 elif page == "Segmentation & Masking":
-    page_header(":material/crop_free:", "Segmentation & Masking", "Segmentasi lesi menggunakan Otsu Thresholding dan operasi morfologi.", "PREPROCESSING • SEGMENTATION")
+    page_header(
+        ":material/crop_free:",
+        "Segmentation & Masking",
+        "Pemisahan area lesi menggunakan Otsu Thresholding dan operasi morfologi, dengan rambut serta artefak ditekan agar tidak masuk ke mask.",
+        "PREPROCESSING • SEGMENTATION",
+    )
     if current_image is None:
-        st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
+        st.warning("Pilih gambar dari panel Input Data di sebelah kiri atau unggah gambar terlebih dahulu.")
     else:
-        mask, segmented, threshold_value = segment_image(
-            current_image, return_threshold=True
-        )
-        st.markdown(
-            f"**Metode Masking:** Otsu Threshold  &nbsp; | &nbsp; "
-            f"**Threshold:** {threshold_value}",
-            unsafe_allow_html=True
-        )
-        a, b = st.columns(2, gap="large")
-        with a:
-            show_image(current_image, f"Original RGB — {current_id}")
-        with b:
-            show_image(mask, f"Mask Otsu — Threshold: {threshold_value}")
-        st.subheader("Segmented Lesion")
-        show_image(segmented, "Hasil segmentasi setelah masking")
+        try:
+            mask, segmented, threshold_value = segment_image(
+                current_image, return_threshold=True
+            )
+
+            image_height, image_width = current_image.shape[:2]
+            mask_array = np.asarray(mask)
+            if mask_array.ndim == 3:
+                mask_array = mask_array[..., 0]
+            mask_binary = mask_array > 0
+            lesion_pixels = int(np.count_nonzero(mask_binary))
+            lesion_percent = (lesion_pixels / max(1, image_height * image_width)) * 100
+
+            # Informasi citra dibuat konsisten dengan halaman Filtering.
+            meta1, meta2, meta3 = st.columns(3)
+            with meta1:
+                with st.container(border=True):
+                    st.markdown(":material/image: **Citra Terpilih**")
+                    st.markdown(f"**{current_id or 'Citra upload'}**")
+            with meta2:
+                with st.container(border=True):
+                    st.markdown(":material/open_in_full: **Ukuran Citra**")
+                    st.markdown(f"**{image_width} × {image_height} × 3**")
+            with meta3:
+                with st.container(border=True):
+                    st.markdown(":material/layers: **Tahap**")
+                    st.markdown("**Preprocessing – Segmentation & Masking**")
+
+            st.write("")
+            st.markdown(
+                f'<span class="info-chip">Metode: Otsu Threshold</span>'
+                f'<span class="info-chip">Threshold: {int(threshold_value)}</span>'
+                f'<span class="info-chip">Area mask: {lesion_percent:.2f}%</span>',
+                unsafe_allow_html=True,
+            )
+
+            with st.container(border=True):
+                panel_title(":material/crop_free:", "Hasil Segmentation & Masking")
+                original_col, mask_col = st.columns(2, gap="large")
+                with original_col:
+                    st.markdown(
+                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Asli (RGB)</div>",
+                        unsafe_allow_html=True,
+                    )
+                    show_image(current_image, f"Original RGB — {current_id}")
+                with mask_col:
+                    st.markdown(
+                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Mask Lesi</div>",
+                        unsafe_allow_html=True,
+                    )
+                    show_image(mask_binary.astype(np.uint8) * 255, "Putih = area lesi terpilih • Hitam = background")
+                st.caption(
+                    "Mask ditampilkan tanpa garis kontur tambahan. Area rambut dan artefak yang berhasil dikenali oleh backend dikeluarkan dari mask."
+                )
+
+            with st.container(border=True):
+                panel_title(":material/image:", "Hasil Segmentasi Lesi")
+                show_image(segmented, "Citra RGB yang hanya mempertahankan area di dalam mask lesi")
+                st.caption(
+                    f"Citra: {current_id or 'Upload'}  •  Kelas dataset: {current_label or 'Tidak diketahui'}  •  Threshold Otsu: {int(threshold_value)}"
+                )
+
+        except Exception as exc:
+            st.error(f"Segmentasi gagal dijalankan: {exc}")
 
 # ============================================================
 # ENHANCEMENT
