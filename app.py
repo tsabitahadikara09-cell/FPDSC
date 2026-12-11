@@ -25,17 +25,26 @@ div[data-testid="stMetric"] {background:#211d2b;border:1px solid #393243;padding
 # MODULE IMPORTS
 # ============================================================
 from modules.dataset import CLASS_CODES, CLASS_NAMES, load_dataset_index, class_summary
-from modules.preprocessing import (
-    to_rgb, apply_filter, segment_image, enhance_image,
-    hair_removal_steps, grayscale_image, METHOD_DESCRIPTIONS
-)
+from modules.preprocessing.common import to_rgb
+from modules.preprocessing.filtering import apply_filter
+from modules.preprocessing.segmentation import segment_image
+from modules.preprocessing.enhancement import enhance_image
+from modules.preprocessing.hair_removal import hair_removal_steps
+from modules.preprocessing.grayscale import grayscale_image
+from modules.preprocessing import METHOD_DESCRIPTIONS
 
 try:
-    from modules.training import train_model, MODEL_PATH
+    from modules.training import (
+        train_model, MODEL_PATH, load_isic2018_training_dataset,
+        training_class_summary, TRAIN_CLASSES
+    )
     TRAIN_IMPORT_ERROR = None
 except Exception as exc:
     train_model = None
-    MODEL_PATH = Path("models/dermacnn.keras")
+    load_isic2018_training_dataset = None
+    training_class_summary = None
+    TRAIN_CLASSES = ["MEL", "NV", "BCC"]
+    MODEL_PATH = Path("models/dermacnn_isic2018.keras")
     TRAIN_IMPORT_ERROR = str(exc)
 
 try:
@@ -305,84 +314,138 @@ elif page == "Grayscale":
 # ============================================================
 elif page == "Training (CNN)":
     st.title("🧠 Training CNN")
-    if df.empty:
-        st.warning(dataset_error or "Dataset belum tersedia.")
-    elif train_model is None:
-        st.error("Module training gagal di-import."); st.code(TRAIN_IMPORT_ERROR or "Unknown error")
+    st.caption("Pelatihan CNN menggunakan ISIC 2018 Ground Truth untuk kelas MEL, NV, dan BCC. Dataset preprocessing MEL/NV/BKL tetap terpisah.")
+    if load_isic2018_training_dataset is None or train_model is None:
+        st.error("Backend training gagal di-import.")
+        st.code(TRAIN_IMPORT_ERROR or "Unknown error")
     else:
-        st.write("Training CNN untuk klasifikasi MEL, NV, dan BKL.")
-        st.dataframe(pd.DataFrame({"Kelas": CLASS_CODES, "Jumlah gambar": [counts[c] for c in CLASS_CODES]}), hide_index=True)
-        epochs = st.slider("Epoch", 1, 30, 10)
-        batch_size = st.select_slider("Batch size", options=[8, 16, 32], value=16)
-        if st.button("🚀 Train CNN", type="primary"):
-            try:
-                with st.spinner("Training sedang berjalan..."):
-                    trained = train_model(df, epochs=epochs, batch_size=batch_size)
-                if isinstance(trained, tuple):
-                    model = trained[0]
-                    history = trained[1] if len(trained) > 1 else None
-                    class_order = trained[2] if len(trained) > 2 else CLASS_CODES
-                else:
-                    model, history, class_order = trained, None, CLASS_CODES
-                st.session_state["trained_model"] = model
-                st.session_state["class_order"] = class_order
-                st.success(f"Training selesai. Model tersimpan di {MODEL_PATH}.")
-                if history is not None and hasattr(history, "history"):
-                    hist = pd.DataFrame(history.history)
-                    ac = [c for c in ["accuracy", "val_accuracy"] if c in hist]
-                    lc = [c for c in ["loss", "val_loss"] if c in hist]
-                    if ac: st.subheader("Accuracy"); st.line_chart(hist[ac])
-                    if lc: st.subheader("Loss"); st.line_chart(hist[lc])
-            except Exception as exc:
-                st.error(f"Training gagal: {exc}")
+        @st.cache_data(show_spinner=False)
+        def get_training_dataset():
+            return load_isic2018_training_dataset()
+        train_df, train_dataset_error = get_training_dataset()
+        train_counts = training_class_summary(train_df)
+        if train_dataset_error:
+            st.warning(train_dataset_error)
+            st.info("Struktur folder yang diharapkan: data/ISIC2018/ISIC2018_Task3_Training_GroundTruth.csv dan data/ISIC2018/Training_Input/ berisi seluruh gambar training.")
+        if not train_df.empty:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Total citra valid", f"{len(train_df):,}")
+            c2.metric("MEL", f"{train_counts['MEL']:,}")
+            c3.metric("NV", f"{train_counts['NV']:,}")
+            c4.metric("BCC", f"{train_counts['BCC']:,}")
+            st.subheader("Distribusi kelas ISIC 2018 — Ground Truth")
+            dist = pd.DataFrame({"Kelas": TRAIN_CLASSES, "Jumlah gambar": [train_counts[c] for c in TRAIN_CLASSES]})
+            st.bar_chart(dist.set_index("Kelas"))
+            st.dataframe(dist, use_container_width=True, hide_index=True)
+            st.caption("Jumlah dihitung dari baris Ground Truth yang labelnya tepat satu kelas dan file gambarnya benar-benar ditemukan.")
+            total = len(train_df)
+            n_train = int(total * .70)
+            n_val = int(total * .15)
+            n_test = total - n_train - n_val
+            s1, s2, s3 = st.columns(3)
+            s1.metric("Training (70%)", f"{n_train:,}")
+            s2.metric("Validation (15%)", f"{n_val:,}")
+            s3.metric("Testing (15%)", f"{n_test:,}")
+            st.divider()
+            st.subheader("Konfigurasi Training")
+            x1, x2, x3 = st.columns(3)
+            with x1:
+                epochs = st.slider("Epoch", 1, 50, 10)
+            with x2:
+                batch_size = st.select_slider("Batch size", options=[8, 16, 32], value=16)
+            with x3:
+                img_size = st.select_slider("Ukuran gambar", options=[96, 128, 160, 224], value=128)
+            st.caption("Arsitektur CNN tetap mengikuti model pada project ZIP awal (Conv2D 32–64–128, Dense 128, Dropout 0.35). Class weighting digunakan untuk membantu ketidakseimbangan kelas.")
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+            if st.button("🚀 Mulai Training CNN", type="primary", use_container_width=True):
+                def update_progress(stage, current, total_steps, logs=None):
+                    if stage == "epoch":
+                        progress_bar.progress(min(float(current) / max(total_steps, 1), 1.0))
+                        suffix = ""
+                        if logs:
+                            suffix = f" | loss: {logs.get('loss', 0):.4f} | val_loss: {logs.get('val_loss', 0):.4f}"
+                        status_text.write(f"Epoch {current}/{total_steps}{suffix}")
+                try:
+                    with st.spinner("Training berjalan. Proses dapat memerlukan waktu sesuai ukuran dataset dan resource server..."):
+                        result = train_model(train_df, epochs=epochs, batch_size=batch_size, img_size=img_size, progress=update_progress)
+                    st.session_state["training_result"] = result
+                    st.session_state["training_class_order"] = result["class_codes"]
+                    progress_bar.progress(1.0)
+                    status_text.success("Training selesai.")
+                    st.success(f"Model terbaik tersimpan: {result['model_path']}")
+                    st.metric("Test accuracy (ringkasan awal)", f"{result['test_accuracy']:.2%}")
+                    history_df = pd.DataFrame(result["history"])
+                    if {"accuracy", "val_accuracy"}.issubset(history_df.columns):
+                        st.subheader("Training & Validation Accuracy")
+                        st.line_chart(history_df[["accuracy", "val_accuracy"]])
+                    if {"loss", "val_loss"}.issubset(history_df.columns):
+                        st.subheader("Training & Validation Loss")
+                        st.line_chart(history_df[["loss", "val_loss"]])
+                    st.info("Hasil test set disimpan pada sesi ini. Buka menu Evaluation untuk melihat confusion matrix dan metrik lengkap.")
+                except Exception as exc:
+                    st.error(f"Training gagal: {exc}")
+        else:
+            st.info("Dataset ISIC 2018 MEL/NV/BCC belum siap. Preprocessing tetap dapat digunakan dengan dataset contoh yang sudah ada.")
 
 # ============================================================
 # EVALUATION
 # ============================================================
 elif page == "Evaluation":
     st.title("📊 Evaluation")
+    st.caption("Evaluasi model CNN pada test set terpisah (15%) dari dataset ISIC 2018 MEL, NV, dan BCC.")
     if evaluate_model is None:
-        st.error("Module evaluation gagal di-import."); st.code(EVAL_IMPORT_ERROR or "Unknown error")
-    elif not Path(MODEL_PATH).exists() and "trained_model" not in st.session_state:
-        st.info("Jalankan Training CNN terlebih dahulu.")
-    elif df.empty:
-        st.warning(dataset_error or "Dataset belum tersedia.")
+        st.error("Module evaluation gagal di-import.")
+        st.code(EVAL_IMPORT_ERROR or "Unknown error")
+    elif "training_result" not in st.session_state:
+        st.info("Belum ada hasil training pada sesi ini. Muat dataset ISIC 2018 dan jalankan Training CNN terlebih dahulu.")
     else:
-        st.caption("Gunakan test set terpisah untuk evaluasi performa generalisasi pada laporan final.")
-        if st.button("📈 Evaluate model", type="primary"):
+        if st.button("📈 Tampilkan hasil evaluasi", type="primary"):
             try:
-                if "trained_model" in st.session_state:
-                    model = st.session_state["trained_model"]
-                else:
-                    import tensorflow as tf
-                    model = tf.keras.models.load_model(MODEL_PATH)
-                with st.spinner("Evaluasi model..."):
-                    results = evaluate_model(model, df)
-                if isinstance(results, dict):
-                    acc = results.get("accuracy")
-                    if acc is not None: st.metric("Accuracy", f"{float(acc):.2%}")
-                    report = results.get("report")
-                    if report is not None:
-                        st.subheader("Classification Report")
-                        st.dataframe(pd.DataFrame(report).T if isinstance(report, dict) else report, use_container_width=True)
-                    cm = results.get("confusion_matrix")
-                    if cm is not None:
-                        cm = np.asarray(cm)
-                        st.subheader("Confusion Matrix")
-                        fig, ax = plt.subplots(figsize=(6, 5))
-                        ax.imshow(cm)
-                        ax.set_xticks(range(cm.shape[1]), CLASS_CODES[:cm.shape[1]])
-                        ax.set_yticks(range(cm.shape[0]), CLASS_CODES[:cm.shape[0]])
-                        ax.set_xlabel("Predicted"); ax.set_ylabel("Actual")
-                        for i in range(cm.shape[0]):
-                            for j in range(cm.shape[1]):
-                                ax.text(j, i, str(cm[i, j]), ha="center", va="center")
-                        st.pyplot(fig, clear_figure=True); plt.close(fig)
-                    if "report" in results and results["report"] is not None:
-                        report_obj = results["report"]
-                        report_df = pd.DataFrame(report_obj).T if isinstance(report_obj, dict) else pd.DataFrame(report_obj)
-                        st.download_button("Download report CSV", report_df.to_csv().encode("utf-8"), "classification_report.csv", "text/csv")
-                else:
-                    st.write(results)
+                with st.spinner("Menghitung metrik pada test set..."):
+                    results = evaluate_model(st.session_state["training_result"])
+                st.session_state["evaluation_result"] = results
             except Exception as exc:
-                st.error(f"Evaluation gagal: {exc}")
+                st.error(f"Evaluasi gagal: {exc}")
+        results = st.session_state.get("evaluation_result")
+        if results:
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Accuracy", f"{results['accuracy']:.2%}")
+            m2.metric("Macro Precision", f"{results['precision']:.2%}")
+            m3.metric("Macro Recall", f"{results['recall']:.2%}")
+            m4.metric("Macro F1-score", f"{results['f1']:.2%}")
+            st.subheader("Confusion Matrix")
+            cm = np.asarray(results["confusion_matrix"])
+            fig, ax = plt.subplots(figsize=(6, 5))
+            im = ax.imshow(cm, cmap="Purples")
+            ax.set_xticks(range(len(results["class_names"])), results["class_names"])
+            ax.set_yticks(range(len(results["class_names"])), results["class_names"])
+            ax.set_xlabel("Predicted label")
+            ax.set_ylabel("True label")
+            for i in range(cm.shape[0]):
+                for j in range(cm.shape[1]):
+                    ax.text(j, i, str(cm[i, j]), ha="center", va="center")
+            fig.colorbar(im, ax=ax)
+            st.pyplot(fig, clear_figure=True)
+            plt.close(fig)
+            st.subheader("Classification Report")
+            report_df = results["report"]
+            st.dataframe(report_df, use_container_width=True)
+            st.download_button("Download classification report CSV", report_df.to_csv().encode("utf-8"), "dermacnn_classification_report.csv", "text/csv")
+            if results.get("roc_auc_macro") is not None:
+                st.metric("Macro ROC-AUC (One-vs-Rest)", f"{results['roc_auc_macro']:.4f}")
+                curves = results.get("roc_curves", {})
+                if curves:
+                    st.subheader("ROC Curve — One-vs-Rest")
+                    fig, ax = plt.subplots(figsize=(7, 5))
+                    for class_name, curve in curves.items():
+                        ax.plot(curve["fpr"], curve["tpr"], label=class_name)
+                    ax.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Random")
+                    ax.set_xlabel("False Positive Rate")
+                    ax.set_ylabel("True Positive Rate")
+                    ax.legend()
+                    ax.grid(alpha=.2)
+                    st.pyplot(fig, clear_figure=True)
+                    plt.close(fig)
+            split = st.session_state["training_result"].get("split", {})
+            st.caption(f"Test set: {split.get('test', 0):,} citra | Model: {MODEL_PATH.name}")

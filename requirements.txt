@@ -1,8 +1,8 @@
 streamlit>=1.50
-pandas
-numpy
-Pillow
-matplotlib
-opencv-python-headless
-scikit-learn
-tensorflow
+pandas>=2.0
+numpy>=1.26
+Pillow>=10.0
+matplotlib>=3.8
+opencv-python-headless>=4.9
+scikit-learn>=1.4
+tensorflow>=2.15

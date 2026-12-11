@@ -1,28 +1,50 @@
-# DermaCNN — Streamlit Cloud Demo
+# DermaCNN — Single UI, Modular Backend
 
-Mini project demo for ISIC-style skin lesion image processing (MEL, NV, BKL).\n
+Seluruh UI Streamlit berada di `app.py`. Backend dipisahkan di dalam `modules/`.
 
-## Run locally
+## Struktur
+
+```text
+app.py
+modules/
+  dataset.py                 # Dataset preprocessing yang dipakai UI awal (MEL/NV/BKL)
+  metadata.py
+  preprocessing/             # Satu file untuk setiap metode preprocessing
+    common.py
+    filtering.py
+    segmentation.py
+    enhancement.py
+    hair_detection.py
+    hair_removal.py
+    grayscale.py
+  training/                  # Dataset ISIC 2018 MEL/NV/BCC dan CNN
+    dataset_loader.py
+    train.py
+  evaluation/
+    metrics.py
+data/ISIC2018/
+  ISIC2018_Task3_Training_GroundTruth.csv
+  Training_Input/            # Seluruh citra training ISIC 2018
+models/
+```
+
+## Menjalankan
 
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Dataset layout
+## Dataset preprocessing (dipertahankan)
 
-Images are read automatically from `dataset/images/<CLASS>/`.
+Dataset kecil di `dataset/` tetap digunakan oleh menu Home, Dataset, Filtering, Segmentation, Enhancement, Hair Removal, dan Grayscale. Loader awal tetap menggunakan kelas MEL/NV/BKL.
 
-- `dataset/images/MEL/`
-- `dataset/images/NV/`
-- `dataset/images/BKL/`
+## Dataset training ISIC 2018 (terpisah)
 
-No Windows paths or local virtual environment are required by Streamlit Cloud.
+Letakkan file Ground Truth `ISIC2018_Task3_Training_GroundTruth.csv` di `data/ISIC2018/` dan seluruh gambar training di `data/ISIC2018/Training_Input/`. Loader training hanya mengambil kelas MEL, NV, BCC, lalu mencocokkan ID pada CSV dengan file gambar yang benar-benar tersedia.
 
-## Deploy
+Training menggunakan split stratified 70% train, 15% validation, 15% test. Arsitektur CNN Conv2D dari project awal dipertahankan. File gambar dibaca bertahap dengan `tf.data` agar tidak memuat seluruh citra ke RAM sekaligus.
 
-Push the project to GitHub, then create a Streamlit Community Cloud app with `app.py` as the entry point.
+## Catatan penelitian
 
-## Important limitation
-
-The included dataset has only one example image per class. Augmented training is only a software demonstration. The resulting metrics are not a valid estimate of generalization, diagnostic accuracy, or clinical performance. Replace the sample images with a properly labeled and separated dataset before conducting research or reporting results.
+Jangan menganggap angka metrik sebagai hasil sebelum training selesai. Evaluasi dihitung dari test set yang tidak dipakai saat training. Untuk pelaporan ilmiah, simpan seed, konfigurasi, versi library, dan checkpoint model. Dataset contoh dalam repository tidak cukup untuk training/evaluasi penelitian.
