@@ -1,8 +1,14 @@
-"""Backend segmentasi lesi kulit untuk DermaCNN.
+"""Backend Segmentation & Masking untuk DermaCNN.
 
-UI tetap berada di app.py. Modul ini menghasilkan mask biner lesi dan citra RGB
-bermasker. Rambut/garis tipis dikeluarkan dari mask setelah proses morfologi agar
-tidak tersambung kembali ke area lesi.
+UI tetap berada di app.py. Fungsi segment_image mempertahankan signature lama
+agar kompatibel dengan pemanggilan dari app.py.
+
+Alur:
+1. Deteksi konservatif rambut yang menyentuh tepi gambar.
+2. Inpainting rambut sebelum segmentasi (rambut tidak dipotong dari mask akhir).
+3. GrabCut dengan background di luar ROI sebagai DEFINITE background.
+4. Morphological cleanup dan pengisian area utama lesi.
+5. Otsu dihitung sebagai nilai threshold informatif untuk UI.
 """
 
 import cv2
@@ -11,67 +17,96 @@ import numpy as np
 from .common import to_rgb, _resize_if_needed, _restore_size
 
 
-def _odd(value, minimum=3):
-    value = max(minimum, int(value))
-    return value if value % 2 else value + 1
+def _largest_component(mask):
+    binary = (mask > 0).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    if count <= 1:
+        return np.zeros_like(mask, dtype=np.uint8)
+    idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return np.where(labels == idx, 255, 0).astype(np.uint8)
 
 
-def _detect_hair_lines(rgb):
-    """Deteksi konservatif rambut berbentuk garis tipis dan memanjang.
+def _fill_largest_contour(mask):
+    contours, _ = cv2.findContours(
+        (mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    if not contours:
+        return np.zeros_like(mask, dtype=np.uint8)
+    contour = max(contours, key=cv2.contourArea)
+    filled = np.zeros_like(mask, dtype=np.uint8)
+    cv2.drawContours(filled, [contour], -1, 255, thickness=cv2.FILLED)
+    return filled
 
-    Garis kandidat diranking berdasarkan panjang dan respons black-hat.
-    Jumlah piksel yang dihapus dibatasi agar tekstur lesi tidak ikut terhapus
-    ketika citra memiliki banyak struktur linear.
+
+def _detect_border_hairs(rgb):
+    """Deteksi rambut panjang yang masuk/keluar dari tepi citra.
+
+    Tidak memakai semua garis Hough di seluruh gambar karena pola jaringan,
+    tekstur, dan struktur internal lesi sering salah terdeteksi sebagai rambut.
+    Kandidat hanya diterima jika salah satu ujung garis dekat tepi gambar dan
+    memiliki respons black-hat yang cukup.
     """
-    image = to_rgb(rgb)
-    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     h, w = gray.shape
+    min_dim = min(h, w)
+    kernel = max(15, int(min_dim * 0.045))
+    if kernel % 2 == 0:
+        kernel += 1
 
-    kernel_size = _odd(max(15, int(min(h, w) * 0.045)), 5)
-    horizontal = cv2.morphologyEx(
-        gray, cv2.MORPH_BLACKHAT,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_size, 3))
+    blackhat = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_BLACKHAT,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel, kernel)),
     )
-    vertical = cv2.morphologyEx(
-        gray, cv2.MORPH_BLACKHAT,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (3, kernel_size))
-    )
-    response = cv2.max(horizontal, vertical)
-
-    edges = cv2.Canny(gray, 40, 115)
-    min_length = max(24, int(min(h, w) * 0.10))
+    edges = cv2.Canny(gray, 35, 100)
+    min_length = max(28, int(min_dim * 0.075))
     lines = cv2.HoughLinesP(
-        edges, 1, np.pi / 180,
-        threshold=max(18, int(min(h, w) * 0.055)),
+        edges,
+        1,
+        np.pi / 180,
+        threshold=25,
         minLineLength=min_length,
-        maxLineGap=max(5, int(min(h, w) * 0.025)),
+        maxLineGap=max(6, min_length // 5),
     )
 
     hair = np.zeros((h, w), dtype=np.uint8)
     if lines is None:
         return hair
 
-    candidates = []
+    margin = max(5, int(min_dim * 0.035))
+
+    def near_border(x, y):
+        return (
+            x <= margin or x >= w - 1 - margin
+            or y <= margin or y >= h - 1 - margin
+        )
+
     for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
         length = float(np.hypot(x2 - x1, y2 - y1))
         if length < min_length:
             continue
-        line = np.zeros((h, w), dtype=np.uint8)
-        cv2.line(line, (int(x1), int(y1)), (int(x2), int(y2)), 255, 1, cv2.LINE_AA)
-        values = response[line > 0]
-        strength = float(np.mean(values)) if values.size else 0.0
-        if strength >= 3.5:
-            # Utamakan garis panjang dengan respons gelap yang kuat.
-            candidates.append((strength * np.sqrt(length), length, strength, (x1, y1, x2, y2)))
+        if not (near_border(x1, y1) or near_border(x2, y2)):
+            continue
 
-    candidates.sort(reverse=True, key=lambda item: item[0])
-    max_pixels = int(h * w * 0.04)
-    for _, length, strength, coords in candidates:
-        x1, y1, x2, y2 = map(int, coords)
-        trial = hair.copy()
-        cv2.line(trial, (x1, y1), (x2, y2), 255, 2, cv2.LINE_AA)
-        if np.count_nonzero(trial) <= max_pixels:
-            hair = trial
+        line = np.zeros((h, w), dtype=np.uint8)
+        cv2.line(
+            line,
+            (int(x1), int(y1)),
+            (int(x2), int(y2)),
+            255,
+            thickness=1,
+            lineType=cv2.LINE_AA,
+        )
+        response = blackhat[line > 0]
+        if response.size and float(np.mean(response)) >= 2.0:
+            cv2.line(
+                hair,
+                (int(x1), int(y1)),
+                (int(x2), int(y2)),
+                255,
+                thickness=2,
+                lineType=cv2.LINE_AA,
+            )
 
     hair = cv2.dilate(
         hair,
@@ -81,56 +116,36 @@ def _detect_hair_lines(rgb):
     return hair
 
 
-def _estimate_seed_center(lab_l):
-    """Pusat awal lesi; dataset dermoskopi umumnya menempatkan lesi di tengah."""
-    h, w = lab_l.shape
-    return w // 2, h // 2
-
-
-def _largest_component(mask):
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    if count <= 1:
-        return np.zeros_like(mask)
-    index = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    return np.where(labels == index, 255, 0).astype(np.uint8)
-
-
-def _fill_main_region(mask):
-    """Isi lubang tekstur kecil agar mask merepresentasikan satu area lesi."""
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return np.zeros_like(mask)
-    largest = max(contours, key=cv2.contourArea)
-    filled = np.zeros_like(mask)
-    cv2.drawContours(filled, [largest], -1, 255, thickness=cv2.FILLED)
-    return filled
-
-
-def _grabcut_lesion(rgb, hair_mask):
+def _grabcut_lesion(rgb):
+    """Segmentasi lesi di ROI tengah dengan background luar yang dikunci."""
     h, w = rgb.shape[:2]
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
     luminance = lab[:, :, 0]
-    cx, cy = _estimate_seed_center(luminance)
 
-    # Rambut di-inpaint untuk membantu GrabCut mengenali batas lesi,
-    # tetapi exclusion mask asli tetap disimpan untuk tahap akhir.
-    clean = cv2.inpaint(rgb, hair_mask, 3, cv2.INPAINT_TELEA) if np.any(hair_mask) else rgb.copy()
-
+    cx, cy = w // 2, h // 2
     yy, xx = np.mgrid[0:h, 0:w]
-    gc_mask = np.full((h, w), cv2.GC_PR_BGD, dtype=np.uint8)
 
-    # Area kandidat tidak memenuhi seluruh gambar; fokus ke area sekitar lesi.
-    outer = (((xx - cx) / (w * 0.31)) ** 2 + ((yy - cy) / (h * 0.34)) ** 2) <= 1.0
-    inner = (((xx - cx) / (w * 0.075)) ** 2 + ((yy - cy) / (h * 0.085)) ** 2) <= 1.0
+    # ROI dibuat cukup lebar untuk lesi dermoskopi yang sedikit tidak simetris.
+    outer = (
+        ((xx - cx) / (w * 0.34)) ** 2
+        + ((yy - cy) / (h * 0.37)) ** 2
+    ) <= 1.0
+    inner = (
+        ((xx - cx) / (w * 0.065)) ** 2
+        + ((yy - cy) / (h * 0.075)) ** 2
+    ) <= 1.0
+
+    # PENTING: area luar ROI adalah definite background, bukan probable background.
+    # Ini mencegah rambut dari tepi gambar ikut dipilih oleh GrabCut.
+    gc_mask = np.full((h, w), cv2.GC_BGD, dtype=np.uint8)
     gc_mask[outer] = cv2.GC_PR_FGD
     gc_mask[inner] = cv2.GC_FGD
 
-    # Bagian sangat luar menjadi background pasti, menjaga mask tidak melebar.
     bgd_model = np.zeros((1, 65), dtype=np.float64)
     fgd_model = np.zeros((1, 65), dtype=np.float64)
     try:
         cv2.grabCut(
-            clean,
+            rgb,
             gc_mask,
             None,
             bgd_model,
@@ -144,77 +159,33 @@ def _grabcut_lesion(rgb, hair_mask):
             0,
         ).astype(np.uint8)
     except cv2.error:
-        # Fallback aman jika GrabCut gagal pada citra tertentu.
-        gray = cv2.cvtColor(clean, cv2.COLOR_RGB2GRAY)
-        gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        # Fallback Otsu dibatasi ROI; tetap menjaga format keluaran.
+        blurred = cv2.GaussianBlur(luminance, (5, 5), 0)
         _, mask = cv2.threshold(
-            gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
+            blurred, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
         )
         mask = cv2.bitwise_and(mask, outer.astype(np.uint8) * 255)
 
-    # Bersihkan noise dan satukan bagian lesi yang berdekatan.
+    # Hilangkan serabut/tonjolan tipis, lalu satukan bagian lesi yang berdekatan.
     mask = cv2.morphologyEx(
         mask,
         cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
         iterations=1,
     )
     mask = cv2.morphologyEx(
         mask,
         cv2.MORPH_CLOSE,
-        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)),
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)),
         iterations=2,
     )
     mask = _largest_component(mask)
-    mask = _fill_main_region(mask)
+    mask = _fill_largest_contour(mask)
 
-    # Keluarkan rambut setelah operasi morfologi agar garis tidak tersambung lagi.
-    if np.any(hair_mask):
-        mask = cv2.bitwise_and(mask, cv2.bitwise_not(hair_mask))
-
-    # Hilangkan sisa komponen kecil yang terpisah setelah exclusion rambut.
-    mask = _largest_component(mask)
+    # Kunci ulang area di luar ROI setelah morfologi.
+    mask[~outer] = 0
     return mask, luminance
 
-
-
-def _trim_top_hair_extension(mask, hair_mask):
-    """Buang tonjolan mask di atas lesi jika rambut terdeteksi masuk dari tepi atas.
-
-    Pada beberapa citra NV, rambut panjang dari tepi atas tersambung ke area
-    lesi sehingga GrabCut menganggap area di sepanjang rambut sebagai bagian
-    lesi. Pemotongan hanya aktif bila hair mask benar-benar menyentuh tepi atas.
-    Batas potong ditentukan dari baris pertama yang sudah memiliki lebar dan
-    jumlah piksel mask yang cukup besar untuk mewakili badan lesi, bukan garis.
-    """
-    result = mask.copy()
-    h, w = result.shape[:2]
-
-    if hair_mask is None or not np.any(hair_mask[:3, :]):
-        return result
-
-    min_span = max(18, int(w * 0.10))
-    min_pixels = max(12, int(w * 0.035))
-    lesion_top = None
-
-    for y in range(h):
-        xs = np.flatnonzero(result[y] > 0)
-        if xs.size == 0:
-            continue
-
-        span = int(xs[-1] - xs[0] + 1)
-        if span >= min_span and xs.size >= min_pixels:
-            lesion_top = y
-            break
-
-    if lesion_top is None or lesion_top <= 1:
-        return result
-
-    # Sisakan satu baris penyangga agar batas atas lesi tidak terpotong terlalu jauh.
-    result[:max(0, lesion_top - 1), :] = 0
-
-    # Pastikan hanya komponen utama yang tersisa setelah tonjolan rambut diputus.
-    return _largest_component(result)
 
 def segment_image(
     image,
@@ -224,29 +195,24 @@ def segment_image(
     return_threshold=False,
     **kwargs,
 ):
-    """Segmentasi area lesi.
-
-    Parameters lama dipertahankan agar kompatibel dengan app.py.
-    Returns:
-        (mask, segmented) atau (mask, segmented, threshold) jika
-        return_threshold=True.
-    """
+    """Menghasilkan (mask, segmented) atau (mask, segmented, threshold)."""
     original = to_rgb(image)
     work, _ = _resize_if_needed(original, max_side=700)
 
-    hair_mask = _detect_hair_lines(work)
-    mask, luminance = _grabcut_lesion(work, hair_mask)
+    # Rambut tepi di-inpaint sebelum segmentasi, bukan dihapus dari mask akhir.
+    # Ini mencegah lubang/garis hitam terbentuk di dalam area lesi.
+    hair_mask = _detect_border_hairs(work)
+    if np.any(hair_mask):
+        clean = cv2.inpaint(work, hair_mask, 3, cv2.INPAINT_TELEA)
+    else:
+        clean = work.copy()
 
-    # Khusus rambut yang masuk dari tepi atas: cegah tonjolan mask mengikuti
-    # rambut ke area kulit di atas lesi. Tidak mengubah citra tanpa rambut tepi atas.
-    mask = _trim_top_hair_extension(mask, hair_mask)
+    mask, luminance = _grabcut_lesion(clean)
 
-    # Threshold Otsu tetap dihitung dan ditampilkan di UI sebagai informasi.
-    # Mask akhir menggunakan GrabCut + refinement agar tidak mengikutsertakan
-    # semua piksel gelap seperti yang terjadi pada Otsu tunggal.
-    blurred_l = cv2.GaussianBlur(luminance, (5, 5), 0)
+    # Nilai Otsu dipertahankan untuk ditampilkan oleh UI yang sudah ada.
+    blurred = cv2.GaussianBlur(luminance, (5, 5), 0)
     threshold_value, _ = cv2.threshold(
-        blurred_l,
+        blurred,
         0,
         255,
         cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU,
@@ -254,7 +220,7 @@ def segment_image(
 
     mask = _restore_size(mask, original.shape)
     mask = (mask > 0).astype(np.uint8) * 255
-    segmented = cv2.bitwise_and(original, original, mask=mask)
+    segmented = cv2.bitwise_and(clean, clean, mask=mask)
 
     if return_threshold:
         return mask, segmented, int(threshold_value)
@@ -262,7 +228,7 @@ def segment_image(
 
 
 def segmentation_contour(image, mask, color=(255, 0, 0), thickness=2):
-    """Opsional: gambar kontur RGB. Tidak dipakai pada UI mask utama."""
+    """Fungsi kontur opsional; tidak digunakan untuk tampilan mask utama."""
     rgb = to_rgb(image).copy()
     binary = np.asarray(mask, dtype=np.uint8)
     if binary.ndim == 3:
