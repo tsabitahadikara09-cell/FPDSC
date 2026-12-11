@@ -163,6 +163,39 @@ div[data-testid="stAlert"] {border-radius:12px}
     .home-metric { min-height: 108px; }
 }
 
+
+/* HOME OVERVIEW + DATASET EXPLORER */
+.overview-hero {
+  padding: 26px 28px 24px; border:1px solid #594477; border-radius:20px;
+  background: radial-gradient(ellipse at 88% 8%,rgba(159,91,235,.30),transparent 34%),
+              linear-gradient(115deg,#21172f 0%,#191522 58%,#302044 100%);
+  margin: 4px 0 20px; position:relative; overflow:hidden;
+}
+.overview-kicker {color:#c49af7;text-transform:uppercase;letter-spacing:.14em;font-size:.76rem;font-weight:750}
+.overview-title {font-size:clamp(2.35rem,4vw,3.5rem);font-weight:850;line-height:1.05;letter-spacing:-.045em;color:#fff;margin:7px 0 5px}
+.overview-title span {color:#a66af0}
+.overview-subtitle {font-size:1.05rem;color:#e6ddf4;font-weight:600}
+.overview-copy {border-left:4px solid #a66af0;padding:5px 0 5px 14px;margin-top:14px;color:#d9cce9;max-width:850px}
+.overview-chip {display:inline-block;margin-top:15px;padding:6px 11px;border-radius:999px;background:#39264f;border:1px solid #76529c;color:#e7d7fb;font-size:.78rem;font-weight:650}
+.overview-section-title {font-size:1.2rem;font-weight:760;color:#fff;margin:20px 0 10px}
+.overview-step {height:100%;min-height:145px;padding:17px;border:1px solid #594477;border-radius:16px;background:linear-gradient(145deg,#2d2440,#1d1929);}
+.overview-step-num {color:#bd91f4;font-size:.76rem;font-weight:800;letter-spacing:.12em}
+.overview-step-title {color:#fff;font-size:1.04rem;font-weight:750;margin:7px 0}
+.overview-step-copy {color:#cfc2df;font-size:.86rem;line-height:1.45}
+.overview-method {padding:13px 15px;border-radius:13px;border:1px solid rgba(137,101,174,.55);background:#211b2e;height:100%}
+.overview-method strong {color:#fff;display:block;margin-bottom:4px}
+.overview-method span {color:#cbbddd;font-size:.82rem}
+.dataset-panel {border:1px solid #594477;border-radius:17px;background:linear-gradient(145deg,rgba(42,33,57,.96),rgba(27,23,36,.98));overflow:hidden;margin:5px 0 16px}
+.dataset-panel-head {padding:13px 17px;border-bottom:1px solid rgba(130,100,160,.25);font-size:1.08rem;font-weight:750;color:#fff}
+.dataset-panel-body {padding:15px 17px}
+.dataset-info-row {display:grid;grid-template-columns:42% 58%;gap:8px;padding:10px 3px;border-bottom:1px solid rgba(130,100,160,.22);color:#f3ecfb}
+.dataset-info-row:last-child {border-bottom:0}
+.dataset-info-label {color:#d6c8e7}.dataset-info-value {color:#fff;font-weight:600}
+.dataset-sample-caption {color:#d8c9eb;font-size:.85rem;margin-top:5px}
+.dataset-table-wrap {border:1px solid #594477;border-radius:16px;background:linear-gradient(145deg,#282139,#1c1828);padding:5px 14px 12px;overflow:hidden}
+.dataset-table-wrap [data-testid="stDataFrame"] {border:0}
+@media(max-width:850px){.overview-hero{padding:20px}.dataset-info-row{grid-template-columns:1fr}.overview-step{min-height:unset}}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -475,169 +508,67 @@ st.sidebar.markdown(
 # ============================================================
 if page == "Home":
     st.markdown("""
-    <div class="home-hero">
-      <div class="home-hero-title">Derma<span>CNN</span></div>
-      <div class="home-hero-subtitle">Skin Lesion Image Processing &amp; CNN Classification</div>
-      <div class="home-hero-desc">
-        Eksplorasi citra dermatoskopi untuk pemrosesan citra dan klasifikasi lesi kulit
-        pada kelas MEL, NV, dan BKL menggunakan EfficientNet (CNN).
+    <div class="overview-hero">
+      <div class="overview-kicker">Deep Learning for Biomedical</div>
+      <div class="overview-title">Derma<span>CNN</span></div>
+      <div class="overview-subtitle">Skin Lesion Image Processing &amp; CNN Classification</div>
+      <div class="overview-copy">
+        Platform eksplorasi citra dermatoskopi untuk pemrosesan citra dan klasifikasi
+        lesi kulit pada kelas MEL, NV, dan BKL menggunakan pendekatan Convolutional Neural Network.
       </div>
+      <div class="overview-chip">ISIC 2018 • Task 3 &nbsp; | &nbsp; MEL · NV · BKL</div>
     </div>
     """, unsafe_allow_html=True)
 
-    # Nilai Ground Truth berasal dari CSV; jumlah citra fisik dihitung terpisah.
-    if ground_truth:
-        total_labeled = ground_truth["total_rows"]
-        target_total = ground_truth["target_total"]
-        validation_images = count_images_in_folder("data/ISIC2018/Validation_Input")
-        if validation_images == 0:
-            validation_images = count_images_in_folder("data/ISIC2018/Validation_Input/ISIC2018_Task3_Validation_Input")
-        preprocessing_samples = sum(
-            1 for code in ["MEL", "NV", "BKL"]
-            if not df.empty and (df["label"] == code).any()
-        )
-        train_counts = ground_truth["training_counts"]
-        val_counts = ground_truth["validation_counts"]
-        train_rows = ground_truth["training_rows"]
-        val_rows = ground_truth["validation_rows"]
-    else:
-        total_labeled = len(df)
-        target_total = len(df)
-        validation_images = count_images_in_folder("data/ISIC2018/Validation_Input")
-        preprocessing_samples = sum(
-            1 for code in ["MEL", "NV", "BKL"]
-            if not df.empty and (df["label"] == code).any()
-        )
-        train_counts = {"MEL": 0, "NV": 0, "BKL": 0}
-        val_counts = {"MEL": 0, "NV": 0, "BKL": 0}
-        train_rows = val_rows = 0
-
-    # Four metric cards, matching the requested Home reference.
-    cards = st.columns(4, gap="medium")
-    metric_data = [
-        ("▱", "Total Data Dataset", f"{total_labeled:,}".replace(",", "."),
-         f"Training ({train_rows:,}) + Validation ({val_rows:,})".replace(",", ".")),
-        ("▤", "Data Kelas Target", f"{target_total:,}".replace(",", "."),
-         "MEL, NV, BKL"),
-        ("▧", "Gambar Validation", f"{validation_images:,}".replace(",", "."),
-         "Dari folder Validation Input" if validation_images else "Folder Validation Input belum ditemukan"),
-        ("♧", "Gambar untuk Preprocessing", str(preprocessing_samples),
-         "(1 MEL, 1 NV, 1 BKL)" if preprocessing_samples == 3 else "Sampel yang saat ini terbaca"),
+    st.markdown('<div class="overview-section-title">Alur Sistem DermaCNN</div>', unsafe_allow_html=True)
+    workflow = st.columns(4, gap="medium")
+    steps = [
+        ("01", "▤", "Dataset", "Eksplorasi citra dermatoskopi, informasi dataset, distribusi kelas, dan sampel gambar."),
+        ("02", "☷", "Preprocessing", "Pengolahan citra melalui filtering, segmentasi, enhancement, hair removal, dan grayscale."),
+        ("03", "✣", "Training CNN", "Persiapan data dan proses pelatihan model untuk mengenali pola lesi kulit."),
+        ("04", "▥", "Evaluation", "Pengukuran performa model melalui metrik evaluasi dan visualisasi hasil klasifikasi."),
     ]
-    for col, (icon, label, value, note) in zip(cards, metric_data):
+    for col, (number, icon, title, desc) in zip(workflow, steps):
         with col:
             st.markdown(
-                f"""<div class="home-metric">
-                    <div class="home-metric-label">{icon} &nbsp; {label}</div>
-                    <div class="home-metric-value">{value}</div>
-                    <div class="home-metric-note">{note}</div>
-                </div>""",
+                f'<div class="overview-step"><div class="overview-step-num">{number}</div>'
+                f'<div style="font-size:1.45rem;color:#b98af1;margin-top:7px">{icon}</div>'
+                f'<div class="overview-step-title">{title}</div>'
+                f'<div class="overview-step-copy">{desc}</div></div>',
                 unsafe_allow_html=True,
             )
 
-    st.write("")
-    left, right = st.columns([0.9, 1.1], gap="medium")
+    st.markdown('<div class="overview-section-title">Metode Preprocessing</div>', unsafe_allow_html=True)
+    methods = st.columns(5, gap="small")
+    method_items = [
+        ("◈", "Filtering", "Mean · Median · Gaussian"),
+        ("▧", "Segmentation & Masking", "Otsu threshold & morfologi"),
+        ("✧", "Enhancement", "Peningkatan kualitas citra"),
+        ("✂", "Hair Removal", "Pengurangan artefak rambut"),
+        ("◐", "Grayscale", "Konversi citra ke intensitas abu-abu"),
+    ]
+    for col, (icon, title, desc) in zip(methods, method_items):
+        with col:
+            st.markdown(
+                f'<div class="overview-method"><div style="font-size:1.25rem;color:#b98af1">{icon}</div>'
+                f'<strong>{title}</strong><span>{desc}</span></div>',
+                unsafe_allow_html=True,
+            )
 
-    with left:
-        info_rows = [
-            ("Nama Dataset", "ISIC 2018 – Task 3"),
-            ("Jenis Dataset", "Skin Lesion / Dermoscopic Images"),
-            ("Kelas Target", "MEL, NV, BKL"),
-            ("Arsitektur Model", "EfficientNet (CNN)"),
-            ("Sumber", "ISIC 2018 Challenge"),
-        ]
-        rows_html = "".join(
-            f'<div class="home-info-row"><div class="home-info-label">{label}</div>'
-            f'<div class="home-info-value">{value}</div></div>'
-            for label, value in info_rows
-        )
-        st.markdown(
-            f"""<div class="home-panel">
-                <div class="home-panel-title">ⓘ &nbsp; Informasi Dataset</div>
-                <div class="home-panel-body">{rows_html}</div>
-            </div>""",
-            unsafe_allow_html=True,
-        )
-
-    with right:
-        st.markdown(
-            '<div class="home-panel"><div class="home-panel-title">▥ &nbsp; Distribusi Kelas Target</div>',
-            unsafe_allow_html=True,
-        )
-        if ground_truth:
-            chart_values = [
-                ground_truth["training_counts"][c] + ground_truth["validation_counts"][c]
-                for c in ["MEL", "NV", "BKL"]
-            ]
-        else:
-            chart_values = [counts.get(c, 0) for c in ["MEL", "NV", "BKL"]]
-
-        fig, ax = plt.subplots(figsize=(8, 3.1))
-        fig.patch.set_facecolor("#211b30")
-        ax.set_facecolor("#211b30")
-        bars = ax.bar(["MEL", "NV", "BKL"], chart_values,
-                      color=["#a65cf0", "#8050e8", "#d18be8"], width=0.72)
-        ax.set_ylabel("Jumlah Gambar", color="#f3eaff")
-        ax.tick_params(colors="#eee5fa")
-        ax.spines["bottom"].set_color("#8975a2")
-        ax.spines["left"].set_color("#8975a2")
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.grid(axis="y", color="#76658c", alpha=0.22)
-        ax.set_axisbelow(True)
-        for bar, value in zip(bars, chart_values):
-            ax.text(bar.get_x() + bar.get_width()/2, bar.get_height(),
-                    f"{value:,}".replace(",", "."),
-                    ha="center", va="bottom", color="white", fontweight="bold")
-        fig.tight_layout()
-        st.pyplot(fig, use_container_width=True, clear_figure=True)
-        plt.close(fig)
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    st.markdown('<div class="home-table-wrap">', unsafe_allow_html=True)
-    st.markdown("### ▦ &nbsp; Rincian Distribusi Data")
-    if ground_truth:
-        summary_rows = []
-        for code in ["MEL", "NV", "BKL"]:
-            training_n = ground_truth["training_counts"][code]
-            validation_n = ground_truth["validation_counts"][code]
-            summary_rows.append({
-                "Kelas": code,
-                "Training": f"{training_n:,}".replace(",", "."),
-                "Validation": f"{validation_n:,}".replace(",", "."),
-                "Total": f"{training_n + validation_n:,}".replace(",", "."),
-            })
-        summary_rows.append({
-            "Kelas": "Total",
-            "Training": f'{ground_truth["target_training"]:,}'.replace(",", "."),
-            "Validation": f'{ground_truth["target_validation"]:,}'.replace(",", "."),
-            "Total": f'{ground_truth["target_total"]:,}'.replace(",", "."),
-        })
-        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
-        st.caption(
-            f"Total Ground Truth: {ground_truth['total_rows']:,} baris "
-            f"({ground_truth['training_rows']:,} training + {ground_truth['validation_rows']:,} validation). "
-            "Jumlah kelas target hanya menghitung MEL, NV, dan BKL."
-            .replace(",", ".")
-        )
-    else:
-        st.warning(
-            "CSV Ground Truth belum ditemukan. Letakkan CSV Training dan Validation di "
-            "`data/ISIC2018/Training_GroundTruth/` dan `data/ISIC2018/Validation_GroundTruth/`."
-        )
-        fallback = pd.DataFrame({
-            "Kelas": ["MEL", "NV", "BKL"],
-            "Training": ["—", "—", "—"],
-            "Validation": ["—", "—", "—"],
-            "Total": [counts.get("MEL", 0), counts.get("NV", 0), counts.get("BKL", 0)],
-        })
-        st.dataframe(fallback, use_container_width=True, hide_index=True)
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    if dataset_error:
-        st.info("Gambar sampel untuk preprocessing belum terbaca dari folder dataset. "
-                "Angka Ground Truth di atas tetap dihitung langsung dari CSV.")
-    st.info("Aplikasi ini merupakan prototype penelitian untuk eksperimen pengolahan citra, bukan alat diagnosis medis.")
+    st.markdown('<div class="overview-section-title">Informasi Penelitian</div>', unsafe_allow_html=True)
+    info_cols = st.columns(3, gap="medium")
+    research_info = [
+        ("Dataset", "ISIC 2018 – Task 3", "Skin lesion / dermoscopic images"),
+        ("Kelas Klasifikasi", "MEL · NV · BKL", "Tiga kelas lesi kulit target"),
+        ("Pendekatan", "Convolutional Neural Network", "Eksperimen klasifikasi citra medis"),
+    ]
+    for col, (label, value, note) in zip(info_cols, research_info):
+        with col:
+            with st.container(border=True):
+                st.caption(label)
+                st.markdown(f"### {value}")
+                st.caption(note)
+    st.caption("DermaCNN merupakan prototype penelitian untuk eksperimen pengolahan citra, bukan alat diagnosis medis.")
 
 
 # ============================================================
@@ -645,14 +576,114 @@ if page == "Home":
 # ============================================================
 elif page == "Dataset":
     page_header(":material/dataset:", "Dataset Explorer", "Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.", "DATA MANAGEMENT")
+
     if df.empty:
-        st.error(dataset_error or "Dataset kosong.")
+        st.error(dataset_error or "Dataset kosong atau belum ditemukan.")
+        st.info("Pastikan folder dataset sudah tersedia dan struktur folder sesuai dengan konfigurasi pada modules/dataset.py.")
     else:
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Total", len(df)); c2.metric("MEL", counts["MEL"]); c3.metric("NV", counts["NV"]); c4.metric("BKL", counts["BKL"])
-        plot_distribution(df)
-        cols = [c for c in ["image_id", "label", "class_name", "path"] if c in df.columns]
-        st.dataframe(df[cols], use_container_width=True, hide_index=True)
+        total_images = len(df)
+        metric_cols = st.columns(4, gap="medium")
+        metric_values = [
+            ("Total Gambar", total_images),
+            ("MEL", counts.get("MEL", 0)),
+            ("NV", counts.get("NV", 0)),
+            ("BKL", counts.get("BKL", 0)),
+        ]
+        for col, (label, value) in zip(metric_cols, metric_values):
+            with col:
+                with st.container(border=True):
+                    st.caption(label)
+                    st.markdown(f"## {value:,}".replace(",", "."))
+
+        left, right = st.columns([0.88, 1.12], gap="medium")
+        with left:
+            info_rows = [
+                ("Nama Dataset", "ISIC 2018 – Task 3"),
+                ("Jenis Dataset", "Skin Lesion / Dermoscopic Images"),
+                ("Kelas Target", "MEL, NV, BKL"),
+                ("Jumlah Gambar Terbaca", f"{total_images:,}".replace(",", ".")),
+                ("Sumber", "ISIC 2018 Challenge"),
+            ]
+            rows_html = "".join(
+                f'<div class="dataset-info-row"><div class="dataset-info-label">{label}</div>'
+                f'<div class="dataset-info-value">{value}</div></div>'
+                for label, value in info_rows
+            )
+            st.markdown(
+                f'<div class="dataset-panel"><div class="dataset-panel-head">:material/info: &nbsp; Informasi Dataset</div>'
+                f'<div class="dataset-panel-body">{rows_html}</div></div>',
+                unsafe_allow_html=True,
+            )
+
+        with right:
+            st.markdown('<div class="dataset-panel"><div class="dataset-panel-head">:material/bar_chart: &nbsp; Distribusi Kelas Dataset</div><div class="dataset-panel-body">', unsafe_allow_html=True)
+            chart_values = [counts.get(code, 0) for code in ["MEL", "NV", "BKL"]]
+            fig, ax = plt.subplots(figsize=(8, 3.35))
+            fig.patch.set_facecolor("#211b30")
+            ax.set_facecolor("#211b30")
+            bars = ax.bar(["MEL", "NV", "BKL"], chart_values,
+                          color=["#a65cf0", "#8050e8", "#d18be8"], width=0.68)
+            ax.set_ylabel("Jumlah Gambar", color="#f3eaff")
+            ax.tick_params(colors="#eee5fa")
+            ax.spines["bottom"].set_color("#8975a2")
+            ax.spines["left"].set_color("#8975a2")
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+            ax.grid(axis="y", color="#76658c", alpha=0.22)
+            ax.set_axisbelow(True)
+            ax.set_ylim(0, max(chart_values) * 1.18 if max(chart_values) > 0 else 1)
+            for bar, value in zip(bars, chart_values):
+                ax.text(bar.get_x() + bar.get_width()/2, bar.get_height(),
+                        f"{value:,}".replace(",", "."), ha="center", va="bottom",
+                        color="white", fontweight="bold")
+            fig.tight_layout()
+            st.pyplot(fig, use_container_width=True, clear_figure=True)
+            plt.close(fig)
+            st.markdown('</div></div>', unsafe_allow_html=True)
+
+        st.markdown('<div class="overview-section-title">Contoh Citra per Kelas</div>', unsafe_allow_html=True)
+        sample_cols = st.columns(3, gap="medium")
+        for col, code in zip(sample_cols, ["MEL", "NV", "BKL"]):
+            with col:
+                class_rows = df[df["label"] == code]
+                with st.container(border=True):
+                    st.markdown(f"### {code}")
+                    if class_rows.empty:
+                        st.info(f"Belum ada gambar kelas {code} yang terbaca.")
+                    else:
+                        sample_row = class_rows.iloc[0]
+                        sample_img = safe_image(sample_row["path"])
+                        if sample_img is not None:
+                            st.image(sample_img, use_container_width=True)
+                            st.caption(f"ID: {sample_row.get('image_id', Path(str(sample_row['path'])).stem)}")
+                        else:
+                            st.warning("File gambar tidak dapat dibuka.")
+                    st.caption(f"{len(class_rows):,} gambar terbaca".replace(",", "."))
+
+        st.markdown('<div class="dataset-table-wrap">', unsafe_allow_html=True)
+        st.markdown("### :material/table: &nbsp; Rincian Distribusi Data")
+        distribution_rows = [
+            {"Kelas": code, "Jumlah Gambar": counts.get(code, 0),
+             "Persentase": f"{(counts.get(code, 0) / total_images * 100):.1f}%" if total_images else "0.0%"}
+            for code in ["MEL", "NV", "BKL"]
+        ]
+        distribution_rows.append({"Kelas": "Total", "Jumlah Gambar": total_images, "Persentase": "100.0%"})
+        st.dataframe(pd.DataFrame(distribution_rows), use_container_width=True, hide_index=True)
+        st.markdown('</div>', unsafe_allow_html=True)
+
+        with st.expander("Lihat indeks gambar yang terbaca"):
+            display_cols = [c for c in ["image_id", "label", "class_name", "path"] if c in df.columns]
+            st.dataframe(df[display_cols], use_container_width=True, hide_index=True)
+
+        if ground_truth:
+            st.caption(
+                "Catatan Ground Truth: CSV mencatat "
+                f"{ground_truth['total_rows']:,} baris label (training {ground_truth['training_rows']:,} + "
+                f"validation {ground_truth['validation_rows']:,}); halaman ini menampilkan "
+                f"{total_images:,} file gambar yang benar-benar berhasil dibaca oleh dataset loader."
+                .replace(",", ".")
+            )
+
 
 # ============================================================
 # FILTERING
@@ -753,7 +784,7 @@ elif page == "Filtering":
 # SEGMENTATION / MASKING
 # ============================================================
 elif page == "Segmentation & Masking":
-    page_header(":material/crop_free:", "Segmentation & Masking", "Segmentasi lesi menggunakan Otsu Thresholding dan operasi morfologi.", "PREPROCESSING • SEGMENTATION")
+    page_header("▧", "Segmentation & Masking", "Segmentasi lesi menggunakan Otsu Thresholding dan operasi morfologi.", "PREPROCESSING • SEGMENTATION")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -976,7 +1007,7 @@ elif page == "Hair Removal":
 # GRAYSCALE
 # ============================================================
 elif page == "Grayscale":
-    page_header(":material/tonality:", "Grayscale", "Konversi citra RGB menjadi intensitas grayscale untuk analisis visual.", "PREPROCESSING • GRAYSCALE")
+    page_header("◐", "Grayscale", "Konversi citra RGB menjadi intensitas grayscale untuk analisis visual.", "PREPROCESSING • GRAYSCALE")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
