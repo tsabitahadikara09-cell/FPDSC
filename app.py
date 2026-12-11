@@ -672,140 +672,136 @@ elif page == "Grayscale":
         with b: show_image(gray, "Grayscale")
 
 # ============================================================
-# TRAINING
+# TRAINING — UI ONLY (backend will be connected later)
 # ============================================================
 elif page == "Training (CNN)":
-    page_header(":material/hub:", "Training CNN", "Pelatihan model menggunakan ISIC 2018 Ground Truth untuk kelas MEL, NV, dan BCC.", "MODEL DEVELOPMENT • CNN")
-    if load_isic2018_training_dataset is None or train_model is None:
-        st.error("Backend training gagal di-import.")
-        st.code(TRAIN_IMPORT_ERROR or "Unknown error")
-    else:
-        @st.cache_data(show_spinner=False)
-        def get_training_dataset():
-            return load_isic2018_training_dataset()
-        train_df, train_dataset_error = get_training_dataset()
-        train_counts = training_class_summary(train_df)
-        if train_dataset_error:
-            st.warning(train_dataset_error)
-            st.info("Struktur folder yang diharapkan: data/ISIC2018/ISIC2018_Task3_Training_GroundTruth.csv dan data/ISIC2018/Training_Input/ berisi seluruh gambar training.")
-        if not train_df.empty:
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Total citra valid", f"{len(train_df):,}")
-            c2.metric("MEL", f"{train_counts['MEL']:,}")
-            c3.metric("NV", f"{train_counts['NV']:,}")
-            c4.metric("BCC", f"{train_counts['BCC']:,}")
-            st.subheader("Distribusi kelas ISIC 2018 — Ground Truth")
-            dist = pd.DataFrame({"Kelas": TRAIN_CLASSES, "Jumlah gambar": [train_counts[c] for c in TRAIN_CLASSES]})
-            st.bar_chart(dist.set_index("Kelas"))
-            st.dataframe(dist, use_container_width=True, hide_index=True)
-            st.caption("Jumlah dihitung dari baris Ground Truth yang labelnya tepat satu kelas dan file gambarnya benar-benar ditemukan.")
-            total = len(train_df)
-            n_train = int(total * .70)
-            n_val = int(total * .15)
-            n_test = total - n_train - n_val
+    page_header(
+        ":material/hub:", "Training Model CNN",
+        "Konfigurasi pelatihan EfficientNet untuk klasifikasi lesi kulit MEL, NV, dan BKL.",
+        "MODEL DEVELOPMENT • CNN",
+    )
+
+    # These values are intentionally placeholders. They will be populated from
+    # the CSV + image files by the training backend in the next development step.
+    c1, c2, c3, c4 = st.columns(4, gap="medium")
+    c1.metric("Total data berlabel", "—")
+    c2.metric("Kelas target", "3/3")
+    c3.metric("Data training digunakan", "—")
+    c4.metric("Data validation digunakan", "—")
+
+    left, right = st.columns([1.08, .92], gap="medium")
+    with left:
+        with st.container(border=True):
+            panel_title(":material/bar_chart:", "Distribusi Dataset Target")
+            st.caption("Jumlah citra per kelas berdasarkan CSV Ground Truth (training + validation).")
+            dist_placeholder = pd.DataFrame({"Jumlah citra": [0, 0, 0]}, index=["MEL", "NV", "BKL"])
+            st.bar_chart(dist_placeholder, height=250)
+            st.caption("Grafik akan terisi otomatis setelah backend pembacaan CSV dihubungkan.")
+    with right:
+        with st.container(border=True):
+            panel_title(":material/table:", "Ringkasan Pembagian Data")
             s1, s2, s3 = st.columns(3)
-            s1.metric("Training (70%)", f"{n_train:,}")
-            s2.metric("Validation (15%)", f"{n_val:,}")
-            s3.metric("Testing (15%)", f"{n_test:,}")
-            st.divider()
-            st.subheader("Konfigurasi Training")
-            x1, x2, x3 = st.columns(3)
-            with x1:
-                epochs = st.slider("Epoch", 1, 50, 10)
-            with x2:
-                batch_size = st.select_slider("Batch size", options=[8, 16, 32], value=16)
-            with x3:
-                img_size = st.select_slider("Ukuran gambar", options=[96, 128, 160, 224], value=128)
-            st.caption("Arsitektur CNN tetap mengikuti model pada project ZIP awal (Conv2D 32–64–128, Dense 128, Dropout 0.35). Class weighting digunakan untuk membantu ketidakseimbangan kelas.")
-            progress_bar = st.progress(0)
-            status_text = st.empty()
-            if st.button(":material/play_arrow:  Mulai Training CNN", type="primary", use_container_width=True):
-                def update_progress(stage, current, total_steps, logs=None):
-                    if stage == "epoch":
-                        progress_bar.progress(min(float(current) / max(total_steps, 1), 1.0))
-                        suffix = ""
-                        if logs:
-                            suffix = f" | loss: {logs.get('loss', 0):.4f} | val_loss: {logs.get('val_loss', 0):.4f}"
-                        status_text.write(f"Epoch {current}/{total_steps}{suffix}")
-                try:
-                    with st.spinner("Training berjalan. Proses dapat memerlukan waktu sesuai ukuran dataset dan resource server..."):
-                        result = train_model(train_df, epochs=epochs, batch_size=batch_size, img_size=img_size, progress=update_progress)
-                    st.session_state["training_result"] = result
-                    st.session_state["training_class_order"] = result["class_codes"]
-                    progress_bar.progress(1.0)
-                    status_text.success("Training selesai.")
-                    st.success(f"Model terbaik tersimpan: {result['model_path']}")
-                    st.metric("Test accuracy (ringkasan awal)", f"{result['test_accuracy']:.2%}")
-                    history_df = pd.DataFrame(result["history"])
-                    if {"accuracy", "val_accuracy"}.issubset(history_df.columns):
-                        st.subheader("Training & Validation Accuracy")
-                        st.line_chart(history_df[["accuracy", "val_accuracy"]])
-                    if {"loss", "val_loss"}.issubset(history_df.columns):
-                        st.subheader("Training & Validation Loss")
-                        st.line_chart(history_df[["loss", "val_loss"]])
-                    st.info("Hasil test set disimpan pada sesi ini. Buka menu Evaluation untuk melihat confusion matrix dan metrik lengkap.")
-                except Exception as exc:
-                    st.error(f"Training gagal: {exc}")
-        else:
-            st.info("Dataset ISIC 2018 MEL/NV/BCC belum siap. Preprocessing tetap dapat digunakan dengan dataset contoh yang sudah ada.")
+            s1.metric("Training CSV", "— rows")
+            s2.metric("Validation CSV", "— rows")
+            s3.metric("Target data dipilih", "— rows")
+            split_preview = pd.DataFrame({
+                "Kelas": ["MEL", "NV", "BKL"],
+                "Training": ["—", "—", "—"],
+                "Validation": ["—", "—", "—"],
+                "Total": ["—", "—", "—"],
+            })
+            st.dataframe(split_preview, use_container_width=True, hide_index=True)
+            st.caption("CSV hanya digunakan untuk menghitung label dan pembagian data; daftar seluruh gambar tidak ditampilkan.")
+
+    with st.container(border=True):
+        panel_title(":material/settings:", "Konfigurasi Training")
+        a1, a2, a3, a4, a5, a6 = st.columns([1.05, 1.05, .8, .8, 1, 1])
+        with a1:
+            architecture = st.selectbox("Arsitektur", ["EfficientNet"], key="ui_train_arch")
+        with a2:
+            image_size = st.selectbox("Ukuran citra", ["224 × 224"], key="ui_train_size")
+        with a3:
+            batch_size = st.selectbox("Batch size", [8, 16, 32], index=2, key="ui_train_batch")
+        with a4:
+            epochs = st.selectbox("Epochs", [10, 20, 30, 40, 50], index=2, key="ui_train_epochs")
+        with a5:
+            optimizer = st.selectbox("Optimizer", ["Adam", "SGD", "RMSprop"], key="ui_train_optimizer")
+        with a6:
+            learning_rate = st.selectbox("Learning rate", ["0.001", "0.0001", "0.00001"], index=1, key="ui_train_lr")
+        st.caption(
+            f"Arsitektur: {architecture}  •  Input: {image_size}  •  Batch: {batch_size}  •  "
+            f"Epochs: {epochs}  •  Optimizer: {optimizer}  •  Learning rate: {learning_rate}"
+        )
+        if st.button(":material/play_arrow:  Mulai Training", type="primary", use_container_width=True, key="ui_start_training"):
+            st.info("UI Training sudah siap. Backend pembacaan CSV, preprocessing batch, training EfficientNet, dan penyimpanan model akan dihubungkan pada tahap berikutnya.")
+
+    with st.container(border=True):
+        row_status, row_badge = st.columns([1, 3])
+        with row_status:
+            panel_title(":material/monitor:", "Status Training")
+        with row_badge:
+            st.markdown("<div style='padding-top:7px'><span class='info-chip'>Belum dimulai</span></div>", unsafe_allow_html=True)
+        st.progress(0, text="Menunggu backend training dihubungkan")
+
+    st.warning(
+        "Backend training belum dihubungkan. Angka dataset dan distribusi kelas akan dihitung dari file CSV Ground Truth "
+        "serta diverifikasi terhadap file citra yang tersedia — bukan diisi dengan angka contoh."
+    )
 
 # ============================================================
-# EVALUATION
+# EVALUATION — UI ONLY (backend will be connected later)
 # ============================================================
 elif page == "Evaluation":
-    page_header(":material/analytics:", "Evaluation", "Evaluasi performa model CNN pada test set ISIC 2018 untuk kelas MEL, NV, dan BCC.", "MODEL PERFORMANCE • EVALUATION")
-    if evaluate_model is None:
-        st.error("Module evaluation gagal di-import.")
-        st.code(EVAL_IMPORT_ERROR or "Unknown error")
-    elif "training_result" not in st.session_state:
-        st.info("Belum ada hasil training pada sesi ini. Muat dataset ISIC 2018 dan jalankan Training CNN terlebih dahulu.")
-    else:
-        if st.button(":material/analytics:  Tampilkan hasil evaluasi", type="primary"):
-            try:
-                with st.spinner("Menghitung metrik pada test set..."):
-                    results = evaluate_model(st.session_state["training_result"])
-                st.session_state["evaluation_result"] = results
-            except Exception as exc:
-                st.error(f"Evaluasi gagal: {exc}")
-        results = st.session_state.get("evaluation_result")
-        if results:
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Accuracy", f"{results['accuracy']:.2%}")
-            m2.metric("Macro Precision", f"{results['precision']:.2%}")
-            m3.metric("Macro Recall", f"{results['recall']:.2%}")
-            m4.metric("Macro F1-score", f"{results['f1']:.2%}")
-            st.subheader("Confusion Matrix")
-            cm = np.asarray(results["confusion_matrix"])
-            fig, ax = plt.subplots(figsize=(6, 5))
-            im = ax.imshow(cm, cmap="Purples")
-            ax.set_xticks(range(len(results["class_names"])), results["class_names"])
-            ax.set_yticks(range(len(results["class_names"])), results["class_names"])
-            ax.set_xlabel("Predicted label")
-            ax.set_ylabel("True label")
-            for i in range(cm.shape[0]):
-                for j in range(cm.shape[1]):
-                    ax.text(j, i, str(cm[i, j]), ha="center", va="center")
-            fig.colorbar(im, ax=ax)
-            st.pyplot(fig, clear_figure=True)
-            plt.close(fig)
-            st.subheader("Classification Report")
-            report_df = results["report"]
-            st.dataframe(report_df, use_container_width=True)
-            st.download_button("Download classification report CSV", report_df.to_csv().encode("utf-8"), "dermacnn_classification_report.csv", "text/csv")
-            if results.get("roc_auc_macro") is not None:
-                st.metric("Macro ROC-AUC (One-vs-Rest)", f"{results['roc_auc_macro']:.4f}")
-                curves = results.get("roc_curves", {})
-                if curves:
-                    st.subheader("ROC Curve — One-vs-Rest")
-                    fig, ax = plt.subplots(figsize=(7, 5))
-                    for class_name, curve in curves.items():
-                        ax.plot(curve["fpr"], curve["tpr"], label=class_name)
-                    ax.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Random")
-                    ax.set_xlabel("False Positive Rate")
-                    ax.set_ylabel("True Positive Rate")
-                    ax.legend()
-                    ax.grid(alpha=.2)
-                    st.pyplot(fig, clear_figure=True)
-                    plt.close(fig)
-            split = st.session_state["training_result"].get("split", {})
-            st.caption(f"Test set: {split.get('test', 0):,} citra | Model: {MODEL_PATH.name}")
+    page_header(
+        ":material/analytics:", "Evaluation Model",
+        "Evaluasi performa model EfficientNet pada data test untuk kelas MEL, NV, dan BKL.",
+        "MODEL PERFORMANCE • EVALUATION",
+    )
+
+    m1, m2, m3, m4 = st.columns(4, gap="medium")
+    m1.metric("Accuracy", "—")
+    m2.metric("Macro Precision", "—")
+    m3.metric("Macro Recall", "—")
+    m4.metric("Macro F1-score", "—")
+
+    left, right = st.columns([1, 1], gap="medium")
+    with left:
+        with st.container(border=True):
+            panel_title(":material/grid_on:", "Confusion Matrix")
+            st.caption("Perbandingan label aktual dan label prediksi pada data test.")
+            cm_placeholder = pd.DataFrame(
+                [["—", "—", "—"], ["—", "—", "—"], ["—", "—", "—"]],
+                index=["Aktual MEL", "Aktual NV", "Aktual BKL"],
+                columns=["Prediksi MEL", "Prediksi NV", "Prediksi BKL"],
+            )
+            st.dataframe(cm_placeholder, use_container_width=True)
+    with right:
+        with st.container(border=True):
+            panel_title(":material/description:", "Classification Report")
+            report_placeholder = pd.DataFrame({
+                "Kelas": ["MEL", "NV", "BKL", "Macro avg", "Weighted avg"],
+                "Precision": ["—"] * 5,
+                "Recall": ["—"] * 5,
+                "F1-score": ["—"] * 5,
+                "Support": ["—"] * 5,
+            })
+            st.dataframe(report_placeholder, use_container_width=True, hide_index=True)
+
+    with st.container(border=True):
+        panel_title(":material/show_chart:", "Kurva Training & Validation")
+        chart1, chart2 = st.columns(2, gap="medium")
+        with chart1:
+            st.markdown("**Accuracy**")
+            st.info("Kurva accuracy akan tampil setelah proses training selesai.")
+        with chart2:
+            st.markdown("**Loss**")
+            st.info("Kurva loss akan tampil setelah proses training selesai.")
+
+    with st.container(border=True):
+        panel_title(":material/ssid_chart:", "ROC Curve — One-vs-Rest")
+        st.info("Kurva ROC dan nilai AUC per kelas akan ditampilkan setelah backend evaluasi dihubungkan.")
+
+    st.warning(
+        "Belum ada hasil evaluasi karena backend training dan evaluasi belum dihubungkan. "
+        "Halaman ini sudah menyiapkan komponen UI untuk menampilkan metrik, confusion matrix, classification report, dan ROC-AUC."
+    )
