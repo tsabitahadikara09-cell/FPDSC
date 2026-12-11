@@ -85,6 +85,84 @@ div[data-testid="stAlert"] {border-radius:12px}
     background:#352746; border:1px solid #73549a; color:#e3d0ff;
     font-size:.82rem; margin-right:5px;
 }
+
+.home-hero {
+    padding: 4px 4px 18px 4px;
+    background:
+      radial-gradient(ellipse at 88% 15%, rgba(157,91,232,.24), transparent 34%),
+      linear-gradient(105deg, rgba(24,18,39,.98), rgba(31,22,48,.72));
+    border-radius: 18px;
+    margin-bottom: 10px;
+}
+.home-hero-title {
+    font-size: clamp(2.5rem, 4vw, 3.55rem);
+    font-weight: 850;
+    letter-spacing: -.045em;
+    line-height: 1.05;
+    color: #fff;
+    margin: 0;
+}
+.home-hero-title span { color: #a66af0; }
+.home-hero-subtitle {
+    color: #e6ddf4;
+    font-size: 1.02rem;
+    margin-top: 5px;
+}
+.home-hero-desc {
+    border-left: 4px solid #a66af0;
+    padding: 5px 0 5px 14px;
+    margin-top: 14px;
+    color: #d9cce9;
+    max-width: 760px;
+}
+.home-metric {
+    min-height: 122px;
+    padding: 16px 18px;
+    border-radius: 16px;
+    border: 1px solid #594477;
+    background: linear-gradient(145deg,#302747,#211b31);
+    box-shadow: 0 8px 22px rgba(0,0,0,.12);
+}
+.home-metric-label { color:#e5d9f4; font-size:.94rem; font-weight:650; }
+.home-metric-value { color:#fff; font-size:2.05rem; font-weight:800; line-height:1.25; margin:5px 0 2px; }
+.home-metric-note { color:#c9bbda; font-size:.82rem; }
+.home-panel {
+    border:1px solid #594477;
+    border-radius:16px;
+    background:linear-gradient(145deg,rgba(42,33,57,.96),rgba(27,23,36,.98));
+    overflow:hidden;
+    margin: 8px 0 14px 0;
+}
+.home-panel-title {
+    font-size:1.12rem;
+    font-weight:750;
+    padding:13px 17px;
+    border-bottom:1px solid rgba(130,100,160,.25);
+    color:#fff;
+}
+.home-panel-body { padding:12px 17px 15px 17px; }
+.home-info-row {
+    display:grid;
+    grid-template-columns: 42% 58%;
+    padding:9px 4px;
+    border-bottom:1px solid rgba(130,100,160,.22);
+    color:#f3ecfb;
+}
+.home-info-row:last-child { border-bottom:0; }
+.home-info-label { color:#d6c8e7; }
+.home-info-value { color:#fff; font-weight:550; }
+.home-table-wrap {
+    border:1px solid #594477;
+    border-radius:16px;
+    overflow:hidden;
+    background:linear-gradient(145deg,#282139,#1c1828);
+    padding:0 14px 12px 14px;
+}
+.home-table-wrap h3 { padding:10px 4px 2px 4px; }
+@media (max-width: 900px) {
+    .home-metric { min-height: 108px; }
+}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -150,6 +228,97 @@ def get_dataset():
 
 df, dataset_error = get_dataset()
 counts = {c: int((df.label == c).sum()) if not df.empty else 0 for c in CLASS_CODES}
+
+
+# ============================================================
+# ISIC 2018 GROUND TRUTH SUMMARY (independent from image files)
+# ============================================================
+@st.cache_data(show_spinner=False)
+def load_ground_truth_summary():
+    """
+    Membaca CSV Ground Truth ISIC 2018 Task 3.
+    Mendukung struktur folder:
+      data/ISIC2018/Training_GroundTruth/
+      data/ISIC2018/Validation_GroundTruth/
+    """
+    roots = [
+        Path("data/ISIC2018"),
+        Path("data"),
+        Path("dataset"),
+        Path("."),
+    ]
+    csv_files = []
+    seen = set()
+    for root in roots:
+        if root.exists():
+            for csv_path in root.rglob("*.csv"):
+                resolved = str(csv_path.resolve())
+                if resolved not in seen and "groundtruth" in str(csv_path).lower():
+                    seen.add(resolved)
+                    csv_files.append(csv_path)
+
+    training_frames = []
+    validation_frames = []
+    for csv_path in csv_files:
+        path_text = str(csv_path).lower()
+        try:
+            frame = pd.read_csv(csv_path)
+        except Exception:
+            continue
+
+        normalized = {str(col).strip().upper(): col for col in frame.columns}
+        target_cols = [normalized[c] for c in ["MEL", "NV", "BKL"] if c in normalized]
+        if len(target_cols) != 3:
+            continue
+
+        # Keep only the expected one-hot Ground Truth rows.
+        frame = frame.copy()
+        for col in target_cols:
+            frame[col] = pd.to_numeric(frame[col], errors="coerce").fillna(0)
+
+        if "training" in path_text:
+            training_frames.append(frame)
+        elif "validation" in path_text:
+            validation_frames.append(frame)
+
+    def class_counts(frames):
+        if not frames:
+            return {"MEL": 0, "NV": 0, "BKL": 0}, 0
+        combined = pd.concat(frames, ignore_index=True)
+        counts_out = {}
+        for label in ["MEL", "NV", "BKL"]:
+            col = next((c for c in combined.columns if str(c).strip().upper() == label), None)
+            counts_out[label] = int(combined[col].sum()) if col is not None else 0
+        return counts_out, int(len(combined))
+
+    train_counts, train_rows = class_counts(training_frames)
+    val_counts, val_rows = class_counts(validation_frames)
+
+    if train_rows == 0 and val_rows == 0:
+        return None
+
+    return {
+        "training_counts": train_counts,
+        "validation_counts": val_counts,
+        "training_rows": train_rows,
+        "validation_rows": val_rows,
+        "total_rows": train_rows + val_rows,
+        "target_training": sum(train_counts.values()),
+        "target_validation": sum(val_counts.values()),
+        "target_total": sum(train_counts.values()) + sum(val_counts.values()),
+    }
+
+
+@st.cache_data(show_spinner=False)
+def count_images_in_folder(folder):
+    folder = Path(folder)
+    if not folder.exists():
+        return 0
+    extensions = {".jpg", ".jpeg", ".png"}
+    return sum(1 for path in folder.rglob("*") if path.is_file() and path.suffix.lower() in extensions)
+
+
+ground_truth = load_ground_truth_summary()
 
 
 # ============================================================
@@ -305,26 +474,171 @@ st.sidebar.markdown(
 # HOME
 # ============================================================
 if page == "Home":
-    page_header(":material/biotech:", "DermaCNN", "Skin Lesion Image Processing & CNN Classification — eksplorasi citra dermatoskopi untuk kelas MEL, NV, dan BKL.", "HOME • OVERVIEW")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Total gambar", f"{len(df):,}")
-    c2.metric("Jumlah kelas", f"{df.label.nunique() if not df.empty else 0}/3")
-    c3.metric("Kelas target", "MEL • NV • BKL")
-    if dataset_error:
-        st.error(dataset_error)
+    st.markdown("""
+    <div class="home-hero">
+      <div class="home-hero-title">Derma<span>CNN</span></div>
+      <div class="home-hero-subtitle">Skin Lesion Image Processing &amp; CNN Classification</div>
+      <div class="home-hero-desc">
+        Eksplorasi citra dermatoskopi untuk pemrosesan citra dan klasifikasi lesi kulit
+        pada kelas MEL, NV, dan BKL menggunakan EfficientNet (CNN).
+      </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # Nilai Ground Truth berasal dari CSV; jumlah citra fisik dihitung terpisah.
+    if ground_truth:
+        total_labeled = ground_truth["total_rows"]
+        target_total = ground_truth["target_total"]
+        validation_images = count_images_in_folder("data/ISIC2018/Validation_Input")
+        if validation_images == 0:
+            validation_images = count_images_in_folder("data/ISIC2018/Validation_Input/ISIC2018_Task3_Validation_Input")
+        preprocessing_samples = sum(
+            1 for code in ["MEL", "NV", "BKL"]
+            if not df.empty and (df["label"] == code).any()
+        )
+        train_counts = ground_truth["training_counts"]
+        val_counts = ground_truth["validation_counts"]
+        train_rows = ground_truth["training_rows"]
+        val_rows = ground_truth["validation_rows"]
     else:
-        st.subheader("Distribusi dataset")
-        plot_distribution(df)
-        st.subheader("Sampel kelas")
-        cols = st.columns(3)
-        for col, code in zip(cols, CLASS_CODES):
-            subset = df[df.label == code]
-            with col:
-                st.markdown(f"**{code} — {CLASS_NAMES.get(code, code)}**")
-                if not subset.empty:
-                    sample = safe_image(subset.iloc[0].path)
-                    show_image(sample, subset.iloc[0].image_id)
-    st.info("Aplikasi ini untuk eksperimen pengolahan citra dan pembelajaran, bukan diagnosis medis.")
+        total_labeled = len(df)
+        target_total = len(df)
+        validation_images = count_images_in_folder("data/ISIC2018/Validation_Input")
+        preprocessing_samples = sum(
+            1 for code in ["MEL", "NV", "BKL"]
+            if not df.empty and (df["label"] == code).any()
+        )
+        train_counts = {"MEL": 0, "NV": 0, "BKL": 0}
+        val_counts = {"MEL": 0, "NV": 0, "BKL": 0}
+        train_rows = val_rows = 0
+
+    # Four metric cards, matching the requested Home reference.
+    cards = st.columns(4, gap="medium")
+    metric_data = [
+        ("▱", "Total Data Dataset", f"{total_labeled:,}".replace(",", "."),
+         f"Training ({train_rows:,}) + Validation ({val_rows:,})".replace(",", ".")),
+        ("▤", "Data Kelas Target", f"{target_total:,}".replace(",", "."),
+         "MEL, NV, BKL"),
+        ("▧", "Gambar Validation", f"{validation_images:,}".replace(",", "."),
+         "Dari folder Validation Input" if validation_images else "Folder Validation Input belum ditemukan"),
+        ("♧", "Gambar untuk Preprocessing", str(preprocessing_samples),
+         "(1 MEL, 1 NV, 1 BKL)" if preprocessing_samples == 3 else "Sampel yang saat ini terbaca"),
+    ]
+    for col, (icon, label, value, note) in zip(cards, metric_data):
+        with col:
+            st.markdown(
+                f"""<div class="home-metric">
+                    <div class="home-metric-label">{icon} &nbsp; {label}</div>
+                    <div class="home-metric-value">{value}</div>
+                    <div class="home-metric-note">{note}</div>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+
+    st.write("")
+    left, right = st.columns([0.9, 1.1], gap="medium")
+
+    with left:
+        info_rows = [
+            ("Nama Dataset", "ISIC 2018 – Task 3"),
+            ("Jenis Dataset", "Skin Lesion / Dermoscopic Images"),
+            ("Kelas Target", "MEL, NV, BKL"),
+            ("Arsitektur Model", "EfficientNet (CNN)"),
+            ("Sumber", "ISIC 2018 Challenge"),
+        ]
+        rows_html = "".join(
+            f'<div class="home-info-row"><div class="home-info-label">{label}</div>'
+            f'<div class="home-info-value">{value}</div></div>'
+            for label, value in info_rows
+        )
+        st.markdown(
+            f"""<div class="home-panel">
+                <div class="home-panel-title">ⓘ &nbsp; Informasi Dataset</div>
+                <div class="home-panel-body">{rows_html}</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+    with right:
+        st.markdown(
+            '<div class="home-panel"><div class="home-panel-title">▥ &nbsp; Distribusi Kelas Target</div>',
+            unsafe_allow_html=True,
+        )
+        if ground_truth:
+            chart_values = [
+                ground_truth["training_counts"][c] + ground_truth["validation_counts"][c]
+                for c in ["MEL", "NV", "BKL"]
+            ]
+        else:
+            chart_values = [counts.get(c, 0) for c in ["MEL", "NV", "BKL"]]
+
+        fig, ax = plt.subplots(figsize=(8, 3.1))
+        fig.patch.set_facecolor("#211b30")
+        ax.set_facecolor("#211b30")
+        bars = ax.bar(["MEL", "NV", "BKL"], chart_values,
+                      color=["#a65cf0", "#8050e8", "#d18be8"], width=0.72)
+        ax.set_ylabel("Jumlah Gambar", color="#f3eaff")
+        ax.tick_params(colors="#eee5fa")
+        ax.spines["bottom"].set_color("#8975a2")
+        ax.spines["left"].set_color("#8975a2")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.grid(axis="y", color="#76658c", alpha=0.22)
+        ax.set_axisbelow(True)
+        for bar, value in zip(bars, chart_values):
+            ax.text(bar.get_x() + bar.get_width()/2, bar.get_height(),
+                    f"{value:,}".replace(",", "."),
+                    ha="center", va="bottom", color="white", fontweight="bold")
+        fig.tight_layout()
+        st.pyplot(fig, use_container_width=True, clear_figure=True)
+        plt.close(fig)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="home-table-wrap">', unsafe_allow_html=True)
+    st.markdown("### ▦ &nbsp; Rincian Distribusi Data")
+    if ground_truth:
+        summary_rows = []
+        for code in ["MEL", "NV", "BKL"]:
+            training_n = ground_truth["training_counts"][code]
+            validation_n = ground_truth["validation_counts"][code]
+            summary_rows.append({
+                "Kelas": code,
+                "Training": f"{training_n:,}".replace(",", "."),
+                "Validation": f"{validation_n:,}".replace(",", "."),
+                "Total": f"{training_n + validation_n:,}".replace(",", "."),
+            })
+        summary_rows.append({
+            "Kelas": "Total",
+            "Training": f'{ground_truth["target_training"]:,}'.replace(",", "."),
+            "Validation": f'{ground_truth["target_validation"]:,}'.replace(",", "."),
+            "Total": f'{ground_truth["target_total"]:,}'.replace(",", "."),
+        })
+        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+        st.caption(
+            f"Total Ground Truth: {ground_truth['total_rows']:,} baris "
+            f"({ground_truth['training_rows']:,} training + {ground_truth['validation_rows']:,} validation). "
+            "Jumlah kelas target hanya menghitung MEL, NV, dan BKL."
+            .replace(",", ".")
+        )
+    else:
+        st.warning(
+            "CSV Ground Truth belum ditemukan. Letakkan CSV Training dan Validation di "
+            "`data/ISIC2018/Training_GroundTruth/` dan `data/ISIC2018/Validation_GroundTruth/`."
+        )
+        fallback = pd.DataFrame({
+            "Kelas": ["MEL", "NV", "BKL"],
+            "Training": ["—", "—", "—"],
+            "Validation": ["—", "—", "—"],
+            "Total": [counts.get("MEL", 0), counts.get("NV", 0), counts.get("BKL", 0)],
+        })
+        st.dataframe(fallback, use_container_width=True, hide_index=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    if dataset_error:
+        st.info("Gambar sampel untuk preprocessing belum terbaca dari folder dataset. "
+                "Angka Ground Truth di atas tetap dihitung langsung dari CSV.")
+    st.info("Aplikasi ini merupakan prototype penelitian untuk eksperimen pengolahan citra, bukan alat diagnosis medis.")
+
 
 # ============================================================
 # DATASET PAGE
