@@ -196,6 +196,42 @@ div[data-testid="stAlert"] {border-radius:12px}
 .dataset-table-wrap [data-testid="stDataFrame"] {border:0}
 @media(max-width:850px){.overview-hero{padding:20px}.dataset-info-row{grid-template-columns:1fr}.overview-step{min-height:unset}}
 
+
+/* ===== Dataset Explorer: reference-matched UI only ===== */
+.dsx-hero {
+  position:relative; overflow:hidden; margin:0 0 18px; padding:2px 4px 16px;
+  background:
+    radial-gradient(ellipse at 91% 18%,rgba(169,88,239,.22),transparent 29%),
+    linear-gradient(105deg,rgba(25,18,40,.98),rgba(35,22,54,.62));
+  border-radius:17px;
+}
+.dsx-title {font-size:clamp(2.15rem,3.6vw,3.15rem);font-weight:850;letter-spacing:-.045em;line-height:1.05;color:#fff}
+.dsx-title span {color:#a65cf0}
+.dsx-subtitle {font-size:.98rem;color:#e2d7ef;margin-top:7px}
+.dsx-metric {
+  min-height:132px;height:100%;padding:15px 17px;border:1px solid #604782;border-radius:17px;
+  background:linear-gradient(120deg,#39235d 0%,#2b2140 46%,#241d35 100%);
+  box-shadow:0 7px 20px rgba(0,0,0,.16);display:flex;flex-direction:column;justify-content:center
+}
+.dsx-metric-label {font-size:.9rem;font-weight:650;color:#e9ddf6}
+.dsx-metric-value {font-size:2.12rem;font-weight:850;line-height:1.15;color:#fff;margin:6px 0 4px}
+.dsx-metric-note {font-size:.78rem;color:#d2c3e4;line-height:1.35}
+.dsx-panel {height:100%;border:1px solid #604782;border-radius:17px;overflow:hidden;background:linear-gradient(145deg,#2b223c,#1c1829)}
+.dsx-panel-head {padding:12px 17px;border-bottom:1px solid rgba(160,124,196,.27);font-size:1.08rem;font-weight:780;color:#fff}
+.dsx-panel-body {padding:10px 15px 13px}
+.dsx-info-row {display:grid;grid-template-columns:42% 58%;gap:8px;padding:8px 3px;border-bottom:1px solid rgba(160,124,196,.22);font-size:.92rem}
+.dsx-info-row:last-child {border-bottom:0}
+.dsx-info-label {color:#d9cbe9}.dsx-info-value {color:#fff;font-weight:600}
+.dsx-table-panel {border:1px solid #604782;border-radius:17px;overflow:hidden;background:linear-gradient(145deg,#2b223c,#1c1829);height:100%}
+.dsx-table-panel .dsx-panel-head {background:rgba(116,75,159,.12)}
+.dsx-table-panel .dsx-table-body {padding:7px 12px 12px}
+.dsx-table-panel [data-testid="stDataFrame"] {border:0}
+.dsx-samples {border:1px solid #604782;border-radius:17px;overflow:hidden;background:linear-gradient(145deg,#2b223c,#1c1829);height:100%}
+.dsx-samples-body {padding:12px 12px 14px}
+.dsx-sample-img img {border-radius:14px;border:1px solid rgba(190,151,224,.35)}
+.dsx-class-pill {display:inline-block;margin-top:-10px;position:relative;padding:4px 18px;border-radius:999px;background:linear-gradient(100deg,#9a45e8,#7e39d5);color:#fff;font-weight:800;font-size:.86rem}
+@media(max-width:900px){.dsx-metric{min-height:112px}.dsx-info-row{grid-template-columns:1fr;gap:2px}}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -575,114 +611,189 @@ if page == "Home":
 # DATASET PAGE
 # ============================================================
 elif page == "Dataset":
-    page_header(":material/dataset:", "Dataset Explorer", "Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.", "DATA MANAGEMENT")
+    st.markdown("""
+    <div class="dsx-hero">
+      <div class="dsx-title">▤ &nbsp; Dataset <span>Explorer</span></div>
+      <div class="dsx-subtitle">Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.</div>
+    </div>
+    """, unsafe_allow_html=True)
 
-    if df.empty:
-        st.error(dataset_error or "Dataset kosong atau belum ditemukan.")
-        st.info("Pastikan folder dataset sudah tersedia dan struktur folder sesuai dengan konfigurasi pada modules/dataset.py.")
-    else:
-        total_images = len(df)
-        metric_cols = st.columns(4, gap="medium")
-        metric_values = [
-            ("Total Gambar", total_images),
-            ("MEL", counts.get("MEL", 0)),
-            ("NV", counts.get("NV", 0)),
-            ("BKL", counts.get("BKL", 0)),
-        ]
-        for col, (label, value) in zip(metric_cols, metric_values):
-            with col:
-                with st.container(border=True):
-                    st.caption(label)
-                    st.markdown(f"## {value:,}".replace(",", "."))
+    # Ground Truth adalah jumlah label pada CSV; file gambar dihitung terpisah.
+    train_rows = ground_truth["training_rows"] if ground_truth else 0
+    val_rows = ground_truth["validation_rows"] if ground_truth else 0
+    train_counts = ground_truth["training_counts"] if ground_truth else {c: 0 for c in ["MEL", "NV", "BKL"]}
+    val_counts = ground_truth["validation_counts"] if ground_truth else {c: 0 for c in ["MEL", "NV", "BKL"]}
+    gt_total = ground_truth["total_rows"] if ground_truth else len(df)
+    target_total = ground_truth["target_total"] if ground_truth else sum(counts.get(c, 0) for c in ["MEL", "NV", "BKL"])
 
-        left, right = st.columns([0.88, 1.12], gap="medium")
-        with left:
-            info_rows = [
-                ("Nama Dataset", "ISIC 2018 – Task 3"),
-                ("Jenis Dataset", "Skin Lesion / Dermoscopic Images"),
-                ("Kelas Target", "MEL, NV, BKL"),
-                ("Jumlah Gambar Terbaca", f"{total_images:,}".replace(",", ".")),
-                ("Sumber", "ISIC 2018 Challenge"),
-            ]
-            rows_html = "".join(
-                f'<div class="dataset-info-row"><div class="dataset-info-label">{label}</div>'
-                f'<div class="dataset-info-value">{value}</div></div>'
-                for label, value in info_rows
-            )
+    validation_image_count = count_images_in_folder("data/ISIC2018/Validation_Input")
+    if validation_image_count == 0:
+        validation_image_count = count_images_in_folder("data/ISIC2018/ISIC2018_Task3_Validation_Input")
+    if validation_image_count == 0:
+        validation_image_count = count_images_in_folder("data/ISIC2018/Validation")
+
+    # Pilih satu contoh citra aktual untuk tiap kelas.
+    sample_rows = {}
+    for class_code in ["MEL", "NV", "BKL"]:
+        class_data = df[df["label"] == class_code] if not df.empty else pd.DataFrame()
+        sample_rows[class_code] = class_data.iloc[0] if not class_data.empty else None
+    sample_count = sum(row is not None for row in sample_rows.values())
+
+    metric_items = [
+        ("Total Data Dataset", f"{gt_total:,}".replace(",", "."),
+         f"Training ({train_rows:,}) + Validation ({val_rows:,})".replace(",", ".")
+         if ground_truth else "Label yang berhasil dibaca"),
+        ("Data Kelas Target", f"{target_total:,}".replace(",", "."), "MEL, NV, BKL"),
+        ("Gambar Validation", f"{validation_image_count:,}".replace(",", "."),
+         "Dari folder Validation Input"),
+        ("Gambar untuk Preprocessing", str(sample_count),
+         "(1 MEL, 1 NV, 1 BKL)" if sample_count == 3 else "Sampel citra yang tersedia"),
+    ]
+    metric_cols = st.columns(4, gap="medium")
+    for col, (label, value, note) in zip(metric_cols, metric_items):
+        with col:
             st.markdown(
-                f'<div class="dataset-panel"><div class="dataset-panel-head">:material/info: &nbsp; Informasi Dataset</div>'
-                f'<div class="dataset-panel-body">{rows_html}</div></div>',
+                f'<div class="dsx-metric"><div class="dsx-metric-label">{label}</div>'
+                f'<div class="dsx-metric-value">{value}</div>'
+                f'<div class="dsx-metric-note">{note}</div></div>',
                 unsafe_allow_html=True,
             )
 
-        with right:
-            st.markdown('<div class="dataset-panel"><div class="dataset-panel-head">:material/bar_chart: &nbsp; Distribusi Kelas Dataset</div><div class="dataset-panel-body">', unsafe_allow_html=True)
-            chart_values = [counts.get(code, 0) for code in ["MEL", "NV", "BKL"]]
-            fig, ax = plt.subplots(figsize=(8, 3.35))
-            fig.patch.set_facecolor("#211b30")
-            ax.set_facecolor("#211b30")
-            bars = ax.bar(["MEL", "NV", "BKL"], chart_values,
-                          color=["#a65cf0", "#8050e8", "#d18be8"], width=0.68)
-            ax.set_ylabel("Jumlah Gambar", color="#f3eaff")
-            ax.tick_params(colors="#eee5fa")
-            ax.spines["bottom"].set_color("#8975a2")
-            ax.spines["left"].set_color("#8975a2")
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.grid(axis="y", color="#76658c", alpha=0.22)
-            ax.set_axisbelow(True)
-            ax.set_ylim(0, max(chart_values) * 1.18 if max(chart_values) > 0 else 1)
-            for bar, value in zip(bars, chart_values):
-                ax.text(bar.get_x() + bar.get_width()/2, bar.get_height(),
-                        f"{value:,}".replace(",", "."), ha="center", va="bottom",
-                        color="white", fontweight="bold")
-            fig.tight_layout()
-            st.pyplot(fig, use_container_width=True, clear_figure=True)
-            plt.close(fig)
-            st.markdown('</div></div>', unsafe_allow_html=True)
-
-        st.markdown('<div class="overview-section-title">Contoh Citra per Kelas</div>', unsafe_allow_html=True)
-        sample_cols = st.columns(3, gap="medium")
-        for col, code in zip(sample_cols, ["MEL", "NV", "BKL"]):
-            with col:
-                class_rows = df[df["label"] == code]
-                with st.container(border=True):
-                    st.markdown(f"### {code}")
-                    if class_rows.empty:
-                        st.info(f"Belum ada gambar kelas {code} yang terbaca.")
-                    else:
-                        sample_row = class_rows.iloc[0]
-                        sample_img = safe_image(sample_row["path"])
-                        if sample_img is not None:
-                            st.image(sample_img, use_container_width=True)
-                            st.caption(f"ID: {sample_row.get('image_id', Path(str(sample_row['path'])).stem)}")
-                        else:
-                            st.warning("File gambar tidak dapat dibuka.")
-                    st.caption(f"{len(class_rows):,} gambar terbaca".replace(",", "."))
-
-        st.markdown('<div class="dataset-table-wrap">', unsafe_allow_html=True)
-        st.markdown("### :material/table: &nbsp; Rincian Distribusi Data")
-        distribution_rows = [
-            {"Kelas": code, "Jumlah Gambar": counts.get(code, 0),
-             "Persentase": f"{(counts.get(code, 0) / total_images * 100):.1f}%" if total_images else "0.0%"}
-            for code in ["MEL", "NV", "BKL"]
+    st.write("")
+    info_col, chart_col = st.columns([0.9, 1.1], gap="medium")
+    with info_col:
+        info_rows = [
+            ("▧", "Nama Dataset", "ISIC 2018 – Task 3"),
+            ("▱", "Jenis Dataset", "Skin Lesion /<br>Dermoscopic Images"),
+            ("♧", "Kelas Target", "MEL, NV, BKL"),
+            ("♙", "Arsitektur Model", "EfficientNet (CNN)"),
+            ("▤", "Sumber", "ISIC 2018 Challenge<br><small>(International Skin Imaging Collaboration)</small>"),
         ]
-        distribution_rows.append({"Kelas": "Total", "Jumlah Gambar": total_images, "Persentase": "100.0%"})
-        st.dataframe(pd.DataFrame(distribution_rows), use_container_width=True, hide_index=True)
-        st.markdown('</div>', unsafe_allow_html=True)
+        info_html = "".join(
+            f'<div class="dsx-info-row"><div class="dsx-info-label">{icon} &nbsp; {label}</div>'
+            f'<div class="dsx-info-value">{value}</div></div>'
+            for icon, label, value in info_rows
+        )
+        st.markdown(
+            f'<div class="dsx-panel"><div class="dsx-panel-head">ⓘ &nbsp; Informasi Dataset</div>'
+            f'<div class="dsx-panel-body">{info_html}</div></div>',
+            unsafe_allow_html=True,
+        )
 
-        with st.expander("Lihat indeks gambar yang terbaca"):
+    with chart_col:
+        st.markdown(
+            '<div class="dsx-panel"><div class="dsx-panel-head">▥ &nbsp; Distribusi Kelas Target</div>'
+            '<div class="dsx-panel-body">',
+            unsafe_allow_html=True,
+        )
+        chart_values = [
+            train_counts.get(c, 0) + val_counts.get(c, 0)
+            if ground_truth else counts.get(c, 0)
+            for c in ["MEL", "NV", "BKL"]
+        ]
+        fig, ax = plt.subplots(figsize=(8, 3.15))
+        fig.patch.set_facecolor("#211b30")
+        ax.set_facecolor("#211b30")
+        bars = ax.bar(
+            ["MEL", "NV", "BKL"], chart_values,
+            color=["#b05af0", "#8549eb", "#d28be8"], width=0.68
+        )
+        ax.set_ylabel("Jumlah Gambar", color="#f3eaff")
+        ax.tick_params(colors="#eee5fa", labelsize=9)
+        ax.spines["bottom"].set_color("#8975a2")
+        ax.spines["left"].set_color("#8975a2")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.grid(axis="y", color="#76658c", alpha=0.22)
+        ax.set_axisbelow(True)
+        max_value = max(chart_values, default=0)
+        ax.set_ylim(0, max_value * 1.2 if max_value else 1)
+        for bar, value in zip(bars, chart_values):
+            ax.text(
+                bar.get_x() + bar.get_width() / 2, bar.get_height(),
+                f"{value:,}".replace(",", "."),
+                ha="center", va="bottom", color="white", fontweight="bold", fontsize=10
+            )
+        fig.tight_layout()
+        st.pyplot(fig, use_container_width=True, clear_figure=True)
+        plt.close(fig)
+        st.markdown('</div></div>', unsafe_allow_html=True)
+
+    st.write("")
+    table_col, samples_col = st.columns([1.55, 1], gap="medium")
+    with table_col:
+        st.markdown(
+            '<div class="dsx-table-panel"><div class="dsx-panel-head">▦ &nbsp; Rincian Distribusi Data</div>'
+            '<div class="dsx-table-body">',
+            unsafe_allow_html=True,
+        )
+        if ground_truth:
+            table_rows = []
+            for class_code in ["MEL", "NV", "BKL"]:
+                tr = train_counts.get(class_code, 0)
+                va = val_counts.get(class_code, 0)
+                table_rows.append({
+                    "Kelas": class_code,
+                    f"Training ({train_rows:,})".replace(",", "."): f"{tr:,}".replace(",", "."),
+                    f"Validation ({val_rows:,})".replace(",", "."): f"{va:,}".replace(",", "."),
+                    "Total": f"{tr + va:,}".replace(",", "."),
+                })
+            table_rows.append({
+                "Kelas": "Total",
+                f"Training ({train_rows:,})".replace(",", "."): f"{ground_truth['target_training']:,}".replace(",", "."),
+                f"Validation ({val_rows:,})".replace(",", "."): f"{ground_truth['target_validation']:,}".replace(",", "."),
+                "Total": f"{ground_truth['target_total']:,}".replace(",", "."),
+            })
+            st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+        else:
+            st.warning("CSV Ground Truth belum ditemukan. Tabel menampilkan gambar yang berhasil dibaca.")
+            fallback = [
+                {"Kelas": c, "Gambar terbaca": counts.get(c, 0)}
+                for c in ["MEL", "NV", "BKL"]
+            ]
+            fallback.append({"Kelas": "Total", "Gambar terbaca": len(df)})
+            st.dataframe(pd.DataFrame(fallback), use_container_width=True, hide_index=True)
+        st.markdown('</div></div>', unsafe_allow_html=True)
+
+    with samples_col:
+        st.markdown(
+            '<div class="dsx-samples"><div class="dsx-panel-head">▧ &nbsp; Contoh Citra per Kelas</div>'
+            '<div class="dsx-samples-body">',
+            unsafe_allow_html=True,
+        )
+        image_cols = st.columns(3, gap="small")
+        for image_col, class_code in zip(image_cols, ["MEL", "NV", "BKL"]):
+            with image_col:
+                row = sample_rows[class_code]
+                if row is not None:
+                    sample_img = safe_image(row["path"])
+                    if sample_img is not None:
+                        st.image(sample_img, use_container_width=True)
+                    else:
+                        st.caption("Gambar tidak dapat dibuka")
+                else:
+                    st.caption("Belum tersedia")
+                st.markdown(
+                    f'<div style="text-align:center"><span class="dsx-class-pill">{class_code}</span></div>',
+                    unsafe_allow_html=True,
+                )
+        st.markdown('</div></div>', unsafe_allow_html=True)
+
+    if ground_truth:
+        st.caption(
+            f"Ground Truth: {gt_total:,} baris label (Training {train_rows:,} + Validation {val_rows:,}); "
+            f"kelas target MEL, NV, dan BKL berjumlah {target_total:,}. "
+            f"Jumlah citra yang tersedia untuk preprocessing saat ini: {sample_count} sampel."
+            .replace(",", ".")
+        )
+    elif df.empty:
+        st.info("Belum ada data gambar yang terbaca. Periksa lokasi folder dataset dan CSV Ground Truth.")
+    with st.expander("Lihat indeks gambar yang terbaca"):
+        if not df.empty:
             display_cols = [c for c in ["image_id", "label", "class_name", "path"] if c in df.columns]
             st.dataframe(df[display_cols], use_container_width=True, hide_index=True)
-
-        if ground_truth:
-            st.caption(
-                "Catatan Ground Truth: CSV mencatat "
-                f"{ground_truth['total_rows']:,} baris label (training {ground_truth['training_rows']:,} + "
-                f"validation {ground_truth['validation_rows']:,}); halaman ini menampilkan "
-                f"{total_images:,} file gambar yang benar-benar berhasil dibaca oleh dataset loader."
-                .replace(",", ".")
-            )
+        else:
+            st.info("Belum ada indeks gambar yang dapat ditampilkan.")
 
 
 # ============================================================
