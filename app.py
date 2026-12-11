@@ -12,11 +12,79 @@ import cv2
 st.set_page_config(page_title="DermaCNN | ISIC 2018", page_icon="🧬", layout="wide")
 st.markdown("""
 <style>
-.stApp {background:#111019;color:#f3efff}
-[data-testid="stSidebar"] {background:#191521}
-.block-container {padding-top:1.1rem}
-h1,h2,h3 {color:#f4efff}
-div[data-testid="stMetric"] {background:#211d2b;border:1px solid #393243;padding:12px;border-radius:12px}
+:root {
+    --bg: #111019;
+    --panel: #211d2b;
+    --panel-soft: #1b1724;
+    --border: #594477;
+    --accent: #a66af0;
+    --accent-2: #c49af7;
+    --text: #f5f0ff;
+    --muted: #b8aecb;
+}
+.stApp {background:var(--bg); color:var(--text)}
+[data-testid="stSidebar"] {
+    background:linear-gradient(180deg,#191521 0%,#17131f 100%);
+    border-right:1px solid #40334f;
+}
+[data-testid="stSidebar"] > div {padding-top:1.1rem}
+.block-container {padding-top:1.35rem; padding-bottom:2rem; max-width:1600px}
+h1,h2,h3,h4 {color:var(--text)!important; letter-spacing:-.02em}
+p, label, .stMarkdown {color:var(--text)}
+small, [data-testid="stCaptionContainer"] {color:var(--muted)!important}
+div[data-testid="stMetric"] {
+    background:linear-gradient(145deg,#252031,#1d1928);
+    border:1px solid var(--border); padding:14px 16px; border-radius:15px;
+}
+div[data-testid="stMetric"] label {color:#d4c7e8!important}
+div[data-testid="stMetric"] [data-testid="stMetricValue"] {color:#fff!important}
+[data-testid="stVerticalBlockBorderWrapper"] {
+    border:1px solid var(--border)!important;
+    border-radius:16px!important;
+    background:linear-gradient(145deg,rgba(39,32,51,.92),rgba(27,23,36,.96));
+}
+.stButton > button, .stDownloadButton > button {
+    border:1px solid #9c65e4;
+    border-radius:10px;
+    background:linear-gradient(100deg,#8750d0,#9b5de3);
+    color:white; font-weight:650; min-height:2.65rem;
+}
+.stButton > button:hover, .stDownloadButton > button:hover {
+    border-color:#d4b5ff; color:white; background:#a56ae9;
+}
+.stSelectbox div[data-baseweb="select"] > div,
+.stTextInput input, .stNumberInput input {
+    background:#211d2b; border-color:#77628f; color:#fff; border-radius:10px;
+}
+[data-testid="stSidebar"] [data-testid="stRadio"] > div {gap:.28rem}
+[data-testid="stSidebar"] [data-testid="stRadio"] label {
+    padding:7px 10px; border-radius:9px; margin:1px 0;
+}
+[data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
+    background:#30263d;
+}
+[data-testid="stSidebar"] [data-testid="stRadio"] label p {
+    font-weight:550; font-size:.94rem;
+}
+[data-testid="stSidebar"] [data-testid="stRadio"] > label {display:none}
+[data-testid="stSidebar"] [data-testid="stRadio"] label > div:first-child {display:none}
+[data-testid="stSidebar"] [data-testid="stFileUploader"] {
+    border:1px dashed #8c6ab1; border-radius:12px; padding:8px; background:#201b2a;
+}
+[data-testid="stImage"] img {border-radius:12px}
+hr {border-color:#594477!important}
+div[data-testid="stAlert"] {border-radius:12px}
+.page-kicker {
+    color:#c59cf7; font-size:.78rem; font-weight:700;
+    text-transform:uppercase; letter-spacing:.12em; margin-bottom:.25rem;
+}
+.page-subtitle {color:#d2c9df; font-size:1rem; margin-top:-.55rem; margin-bottom:1.2rem}
+.panel-heading {font-size:1.13rem; font-weight:700; margin-bottom:.7rem}
+.info-chip {
+    display:inline-block; padding:5px 10px; border-radius:999px;
+    background:#352746; border:1px solid #73549a; color:#e3d0ff;
+    font-size:.82rem; margin-right:5px;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -97,6 +165,14 @@ def show_image(img, caption=None):
     if img is not None:
         st.image(img, caption=caption, use_container_width=True)
 
+def page_header(icon, title, subtitle, section="DERMACNN • SKIN LESION IMAGE PROCESSING"):
+    st.markdown(f'<div class="page-kicker">{section}</div>', unsafe_allow_html=True)
+    st.markdown(f"# {icon} &nbsp; {title}")
+    st.markdown(f'<div class="page-subtitle">{subtitle}</div>', unsafe_allow_html=True)
+
+def panel_title(icon, title):
+    st.markdown(f"### {icon} &nbsp; {title}")
+
 def draw_contour_rgb(image, mask, color=(255, 0, 0), thickness=2):
     rgb = to_rgb(image).copy()
     m = np.asarray(mask)
@@ -147,40 +223,88 @@ def selected_image(data):
 # ============================================================
 # SIDEBAR
 # ============================================================
-pages = ["Home", "Dataset", "Filtering", "Segmentation & Masking", "Enhancement", "Hair Removal", "Grayscale", "Training (CNN)", "Evaluation"]
-page = st.sidebar.radio("🧬 DermaCNN | Navigasi", pages)
-st.sidebar.divider()
-st.sidebar.subheader("Dataset")
+NAV_ITEMS = {
+    "🏠  Home": "Home",
+    "🗂️  Dataset": "Dataset",
+    "🎚️  Filtering": "Filtering",
+    "✂️  Segmentation & Masking": "Segmentation & Masking",
+    "✨  Enhancement": "Enhancement",
+    "🪒  Hair Removal": "Hair Removal",
+    "🌗  Grayscale": "Grayscale",
+    "🧠  Training (CNN)": "Training (CNN)",
+    "📊  Evaluation": "Evaluation",
+}
+st.sidebar.markdown(
+    """
+    <div style="padding:8px 4px 16px 4px">
+      <div style="font-size:1.55rem;font-weight:800;color:#f6efff">🧬 DermaCNN</div>
+      <div style="font-size:.78rem;color:#b9a9ce;margin-left:38px">Skin Lesion Image Processing</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+selected_nav = st.sidebar.radio(
+    "Navigasi",
+    list(NAV_ITEMS.keys()),
+    label_visibility="collapsed",
+)
+page = NAV_ITEMS[selected_nav]
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 🗃️ Dataset")
 if dataset_error:
     st.sidebar.warning("Dataset belum terbaca")
     st.sidebar.caption(dataset_error)
 else:
     st.sidebar.success(f"{len(df):,} gambar terbaca")
-    for c in CLASS_CODES:
-        st.sidebar.caption(f"{c}: {counts[c]:,}")
-if st.sidebar.button("🔄 Refresh dataset", use_container_width=True):
+    for code, icon in [("MEL", "🟣"), ("NV", "🔵"), ("BKL", "🟠")]:
+        st.sidebar.markdown(
+            f"<div style='display:flex;justify-content:space-between;padding:2px 4px;color:#e9e0f4'>"
+            f"<span>{icon} {code}</span><b>{counts.get(code, 0):,}</b></div>",
+            unsafe_allow_html=True,
+        )
+if st.sidebar.button("↻  Refresh Dataset", use_container_width=True):
     get_dataset.clear()
     st.rerun()
-st.sidebar.divider()
-st.sidebar.radio("Input citra", ["Dataset", "Upload"], key="input_mode")
-if st.session_state.input_mode == "Upload":
-    uploaded = st.sidebar.file_uploader("Upload gambar", type=["jpg", "jpeg", "png"])
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 🖼️ Input Data")
+st.sidebar.caption("Pilih citra dari dataset atau unggah citra baru.")
+st.sidebar.radio(
+    "Sumber citra",
+    ["📁 Dataset", "⬆️ Upload"],
+    key="input_mode_label",
+    label_visibility="collapsed",
+)
+input_mode = "Upload" if st.session_state.input_mode_label == "⬆️ Upload" else "Dataset"
+if input_mode == "Upload":
+    uploaded = st.sidebar.file_uploader(
+        "Upload Citra Lesi",
+        type=["jpg", "jpeg", "png"],
+        help="Format JPG atau PNG.",
+    )
     if uploaded:
         try:
             current_image = to_rgb(Image.open(uploaded).convert("RGB"))
             current_label, current_id = "Upload", uploaded.name
         except Exception:
             current_image, current_label, current_id = None, "Upload", uploaded.name
+    else:
+        current_image, current_label, current_id = None, "Upload", None
 else:
     current_image, current_label, current_id = selected_image(df)
+
+st.sidebar.markdown(
+    "<div style='font-size:.72rem;color:#a99bbd;padding-top:12px'>"
+    "Research prototype • Bukan alat diagnosis klinis</div>",
+    unsafe_allow_html=True,
+)
 
 # ============================================================
 # HOME
 # ============================================================
 if page == "Home":
-    st.title("🧬 DermaCNN")
-    st.subheader("Skin Lesion Image Processing & CNN Classification")
-    st.write("Eksplorasi preprocessing citra dermatoskopi dan klasifikasi tiga kelas lesi kulit: MEL, NV, dan BKL.")
+    page_header("🧬", "DermaCNN", "Skin Lesion Image Processing & CNN Classification — eksplorasi citra dermatoskopi untuk kelas MEL, NV, dan BKL.", "HOME • OVERVIEW")
     c1, c2, c3 = st.columns(3)
     c1.metric("Total gambar", f"{len(df):,}")
     c2.metric("Jumlah kelas", f"{df.label.nunique() if not df.empty else 0}/3")
@@ -205,8 +329,7 @@ if page == "Home":
 # DATASET PAGE
 # ============================================================
 elif page == "Dataset":
-    st.title("📁 Dataset Explorer")
-    st.caption("ISIC 2018 — kelas MEL, NV, dan BKL")
+    page_header("🗂️", "Dataset Explorer", "Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.", "DATA MANAGEMENT")
     if df.empty:
         st.error(dataset_error or "Dataset kosong.")
     else:
@@ -220,28 +343,102 @@ elif page == "Dataset":
 # FILTERING
 # ============================================================
 elif page == "Filtering":
-    st.title("🧹 Filtering")
-    st.caption("Pilih jenis filter. Citra filtered dihitung ulang setiap parameter berubah.")
+    page_header(
+        "🎚️", "Filtering",
+        "Penerapan filter citra untuk mereduksi noise dan mempertahankan detail penting pada citra lesi kulit.",
+        "PREPROCESSING • FILTERING",
+    )
     if current_image is None:
-        st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
+        st.warning("Pilih gambar dari panel Input Data di sebelah kiri atau unggah gambar terlebih dahulu.")
     else:
-        method = st.selectbox("Metode filter", ["Mean Filter", "Median Filter", "Gaussian Filter"])
-        kernel = st.slider("Kernel size", 3, 15, 5, step=2)
-        sigma = st.slider("Sigma Gaussian", 0.1, 3.0, 1.0, 0.1) if method == "Gaussian Filter" else 1.0
-        filtered = apply_filter(current_image, filter_type=method, kernel_size=kernel, sigma=sigma)
-        c1, c2 = st.columns(2)
-        with c1:
-            show_image(current_image, f"Original — {current_id}")
-        with c2:
-            show_image(filtered, f"{method} | Kernel {kernel}")
-        st.caption(f"Kelas: {current_label}")
+        image_height, image_width = current_image.shape[:2]
+        meta1, meta2, meta3 = st.columns(3)
+        with meta1:
+            with st.container(border=True):
+                st.markdown("🖼️ **Citra Terpilih**")
+                st.markdown(f"**{current_id or 'Citra upload'}**")
+        with meta2:
+            with st.container(border=True):
+                st.markdown("↗️ **Ukuran Citra**")
+                st.markdown(f"**{image_width} × {image_height} × 3**")
+        with meta3:
+            with st.container(border=True):
+                st.markdown("▱ **Tahap**")
+                st.markdown("**Preprocessing – Filtering**")
+
+        st.write("")
+        settings_col, result_col = st.columns([0.82, 1.72], gap="large")
+        with settings_col:
+            with st.container(border=True):
+                panel_title("⚙️", "Pengaturan Filtering")
+                method = st.selectbox(
+                    "Metode Filter",
+                    ["Mean Filter", "Median Filter", "Gaussian Filter"],
+                    key="filter_method",
+                )
+                kernel = st.selectbox(
+                    "Ukuran Kernel",
+                    [3, 5, 7, 9, 11],
+                    index=0,
+                    format_func=lambda value: f"({value}, {value})",
+                    key="filter_kernel",
+                )
+                if method == "Gaussian Filter":
+                    sigma = st.slider(
+                        "Sigma (σ)", 0.1, 5.0, 1.0, 0.1, key="filter_sigma"
+                    )
+                else:
+                    sigma = 1.0
+                    st.caption("Sigma hanya digunakan pada Gaussian Filter.")
+                st.markdown("")
+                apply_clicked = st.button(
+                    "▶  Terapkan Filtering",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+        filter_key = (str(current_id), method, int(kernel), float(sigma))
+        if apply_clicked or st.session_state.get("filter_key") != filter_key:
+            try:
+                st.session_state["filter_result"] = apply_filter(
+                    current_image,
+                    filter_type=method,
+                    kernel_size=int(kernel),
+                    sigma=float(sigma),
+                )
+                st.session_state["filter_key"] = filter_key
+            except Exception as exc:
+                st.error(f"Filtering gagal dijalankan: {exc}")
+                st.session_state.pop("filter_result", None)
+
+        with result_col:
+            with st.container(border=True):
+                panel_title("🖼️", "Hasil Filtering")
+                original_col, filtered_col = st.columns(2, gap="medium")
+                with original_col:
+                    st.markdown("<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Asli</div>", unsafe_allow_html=True)
+                    show_image(current_image)
+                with filtered_col:
+                    st.markdown("<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Hasil Filtering</div>", unsafe_allow_html=True)
+                    filtered_image = st.session_state.get("filter_result")
+                    if filtered_image is not None:
+                        show_image(filtered_image)
+                    else:
+                        st.info("Hasil filtering akan tampil di sini.")
+                st.caption(f"Metode: {method}  •  Kernel: ({kernel}, {kernel})  •  Kelas: {current_label}")
+
+        with st.container(border=True):
+            st.markdown("**ⓘ Struktur Aplikasi**")
+            st.markdown(
+                "Seluruh tampilan (UI) berada di `app.py`, sedangkan fungsi proses Filtering dijalankan "
+                "dari backend terpisah di `modules/preprocessing/filtering.py`."
+            )
 
 # ============================================================
 # SEGMENTATION / MASKING
 # ============================================================
 elif page == "Segmentation & Masking":
-    st.title("✂️ Segmentation & Masking")
-    st.caption("Masking otomatis menggunakan Otsu Thresholding. Rambut dideteksi dan dikeluarkan dari mask sebelum hasil segmentasi ditampilkan.")
+    page_header("✂️", "Segmentation & Masking", "Segmentasi lesi menggunakan Otsu Thresholding dan operasi morfologi.", "PREPROCESSING • SEGMENTATION")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -265,7 +462,7 @@ elif page == "Segmentation & Masking":
 # ENHANCEMENT
 # ============================================================
 elif page == "Enhancement":
-    st.title("✨ Enhancement")
+    page_header("✨", "Enhancement", "Peningkatan kontras citra untuk memperjelas karakteristik lesi kulit.", "PREPROCESSING • ENHANCEMENT")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -280,8 +477,7 @@ elif page == "Enhancement":
 # HAIR REMOVAL
 # ============================================================
 elif page == "Hair Removal":
-    st.title("🪒 Hair Removal")
-    st.caption("Deteksi rambut gelap dan rekonstruksi area menggunakan inpainting.")
+    page_header("🪒", "Hair Removal", "Deteksi rambut dan rekonstruksi area menggunakan metode inpainting.", "PREPROCESSING • HAIR REMOVAL")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -300,7 +496,7 @@ elif page == "Hair Removal":
 # GRAYSCALE
 # ============================================================
 elif page == "Grayscale":
-    st.title("⚫ Grayscale")
+    page_header("🌗", "Grayscale", "Konversi citra RGB menjadi intensitas grayscale untuk analisis visual.", "PREPROCESSING • GRAYSCALE")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -313,8 +509,7 @@ elif page == "Grayscale":
 # TRAINING
 # ============================================================
 elif page == "Training (CNN)":
-    st.title("🧠 Training CNN")
-    st.caption("Pelatihan CNN menggunakan ISIC 2018 Ground Truth untuk kelas MEL, NV, dan BCC. Dataset preprocessing MEL/NV/BKL tetap terpisah.")
+    page_header("🧠", "Training CNN", "Pelatihan model menggunakan ISIC 2018 Ground Truth untuk kelas MEL, NV, dan BCC.", "MODEL DEVELOPMENT • CNN")
     if load_isic2018_training_dataset is None or train_model is None:
         st.error("Backend training gagal di-import.")
         st.code(TRAIN_IMPORT_ERROR or "Unknown error")
@@ -392,8 +587,7 @@ elif page == "Training (CNN)":
 # EVALUATION
 # ============================================================
 elif page == "Evaluation":
-    st.title("📊 Evaluation")
-    st.caption("Evaluasi model CNN pada test set terpisah (15%) dari dataset ISIC 2018 MEL, NV, dan BCC.")
+    page_header("📊", "Evaluation", "Evaluasi performa model CNN pada test set ISIC 2018 untuk kelas MEL, NV, dan BCC.", "MODEL PERFORMANCE • EVALUATION")
     if evaluate_model is None:
         st.error("Module evaluation gagal di-import.")
         st.code(EVAL_IMPORT_ERROR or "Unknown error")
