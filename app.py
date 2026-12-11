@@ -439,113 +439,224 @@ elif page == "Filtering":
 # SEGMENTATION / MASKING
 # ============================================================
 elif page == "Segmentation & Masking":
-    page_header(
-        ":material/crop_free:",
-        "Segmentation & Masking",
-        "Pemisahan area lesi menggunakan Otsu Thresholding dan operasi morfologi, dengan rambut serta artefak ditekan agar tidak masuk ke mask.",
-        "PREPROCESSING • SEGMENTATION",
-    )
+    page_header(":material/crop_free:", "Segmentation & Masking", "Segmentasi lesi menggunakan Otsu Thresholding dan operasi morfologi.", "PREPROCESSING • SEGMENTATION")
     if current_image is None:
-        st.warning("Pilih gambar dari panel Input Data di sebelah kiri atau unggah gambar terlebih dahulu.")
+        st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
-        try:
-            mask, segmented, threshold_value = segment_image(
-                current_image, return_threshold=True
-            )
-
-            image_height, image_width = current_image.shape[:2]
-            mask_array = np.asarray(mask)
-            if mask_array.ndim == 3:
-                mask_array = mask_array[..., 0]
-            mask_binary = mask_array > 0
-            lesion_pixels = int(np.count_nonzero(mask_binary))
-            lesion_percent = (lesion_pixels / max(1, image_height * image_width)) * 100
-
-            # Informasi citra dibuat konsisten dengan halaman Filtering.
-            meta1, meta2, meta3 = st.columns(3)
-            with meta1:
-                with st.container(border=True):
-                    st.markdown(":material/image: **Citra Terpilih**")
-                    st.markdown(f"**{current_id or 'Citra upload'}**")
-            with meta2:
-                with st.container(border=True):
-                    st.markdown(":material/open_in_full: **Ukuran Citra**")
-                    st.markdown(f"**{image_width} × {image_height} × 3**")
-            with meta3:
-                with st.container(border=True):
-                    st.markdown(":material/layers: **Tahap**")
-                    st.markdown("**Preprocessing – Segmentation & Masking**")
-
-            st.write("")
-            st.markdown(
-                f'<span class="info-chip">Metode: Otsu Threshold</span>'
-                f'<span class="info-chip">Threshold: {int(threshold_value)}</span>'
-                f'<span class="info-chip">Area mask: {lesion_percent:.2f}%</span>',
-                unsafe_allow_html=True,
-            )
-
-            with st.container(border=True):
-                panel_title(":material/crop_free:", "Hasil Segmentation & Masking")
-                original_col, mask_col = st.columns(2, gap="large")
-                with original_col:
-                    st.markdown(
-                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Asli (RGB)</div>",
-                        unsafe_allow_html=True,
-                    )
-                    show_image(current_image, f"Original RGB — {current_id}")
-                with mask_col:
-                    st.markdown(
-                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Mask Lesi</div>",
-                        unsafe_allow_html=True,
-                    )
-                    show_image(mask_binary.astype(np.uint8) * 255, "Putih = area lesi terpilih • Hitam = background")
-                st.caption(
-                    "Mask ditampilkan tanpa garis kontur tambahan. Area rambut dan artefak yang berhasil dikenali oleh backend dikeluarkan dari mask."
-                )
-
-            with st.container(border=True):
-                panel_title(":material/image:", "Hasil Segmentasi Lesi")
-                show_image(segmented, "Citra RGB yang hanya mempertahankan area di dalam mask lesi")
-                st.caption(
-                    f"Citra: {current_id or 'Upload'}  •  Kelas dataset: {current_label or 'Tidak diketahui'}  •  Threshold Otsu: {int(threshold_value)}"
-                )
-
-        except Exception as exc:
-            st.error(f"Segmentasi gagal dijalankan: {exc}")
+        mask, segmented, threshold_value = segment_image(
+            current_image, return_threshold=True
+        )
+        st.markdown(
+            f"**Metode Masking:** Otsu Threshold  &nbsp; | &nbsp; "
+            f"**Threshold:** {threshold_value}",
+            unsafe_allow_html=True
+        )
+        a, b = st.columns(2, gap="large")
+        with a:
+            show_image(current_image, f"Original RGB — {current_id}")
+        with b:
+            show_image(mask, f"Mask Otsu — Threshold: {threshold_value}")
+        st.subheader("Segmented Lesion")
+        show_image(segmented, "Hasil segmentasi setelah masking")
 
 # ============================================================
 # ENHANCEMENT
 # ============================================================
 elif page == "Enhancement":
-    page_header(":material/contrast:", "Enhancement", "Peningkatan kontras citra untuk memperjelas karakteristik lesi kulit.", "PREPROCESSING • ENHANCEMENT")
+    page_header(
+        ":material/contrast:",
+        "Enhancement",
+        "Peningkatan kontras citra untuk memperjelas karakteristik dan detail lesi kulit menggunakan CLAHE.",
+        "PREPROCESSING • ENHANCEMENT",
+    )
     if current_image is None:
-        st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
+        st.warning("Pilih gambar dari panel Input Data di sebelah kiri atau unggah gambar terlebih dahulu.")
     else:
-        clip = st.slider("CLAHE clip limit", 0.5, 5.0, 2.0, 0.5)
-        tile = st.slider("Tile size", 4, 16, 8, 2)
-        enhanced = enhance_image(current_image, clip_limit=clip, tile_size=tile)
-        a, b = st.columns(2)
-        with a: show_image(current_image, "Original")
-        with b: show_image(enhanced, "Enhanced — CLAHE")
+        image_height, image_width = current_image.shape[:2]
+
+        # Informasi citra dan tahap preprocessing
+        meta1, meta2, meta3 = st.columns(3, gap="medium")
+        with meta1:
+            with st.container(border=True):
+                st.markdown(":material/image: **Citra Terpilih**")
+                st.markdown(f"**{current_id or 'Citra upload'}**")
+        with meta2:
+            with st.container(border=True):
+                st.markdown(":material/open_in_full: **Ukuran Citra**")
+                st.markdown(f"**{image_width} × {image_height} × 3**")
+        with meta3:
+            with st.container(border=True):
+                st.markdown(":material/layers: **Tahap**")
+                st.markdown("**Preprocessing – Enhancement**")
+
+        st.write("")
+        settings_col, result_col = st.columns([0.78, 1.72], gap="large")
+
+        with settings_col:
+            with st.container(border=True):
+                panel_title(":material/settings:", "Pengaturan Enhancement")
+                st.caption("Atur parameter CLAHE untuk meningkatkan kontras lokal.")
+                clip = st.slider(
+                    "CLAHE clip limit", min_value=0.5, max_value=5.0,
+                    value=2.0, step=0.5, key="enhance_clip_limit"
+                )
+                tile = st.select_slider(
+                    "Tile size", options=[4, 6, 8, 10, 12, 14, 16],
+                    value=8, key="enhance_tile_size"
+                )
+                st.markdown(
+                    "<div class='info-chip'>CLAHE</div>"
+                    "<div class='info-chip'>Contrast enhancement</div>",
+                    unsafe_allow_html=True,
+                )
+                apply_enhancement = st.button(
+                    ":material/play_arrow:  Terapkan Enhancement",
+                    type="primary", use_container_width=True,
+                    key="apply_enhancement_button",
+                )
+
+        enhancement_key = (str(current_id), float(clip), int(tile))
+        if apply_enhancement or st.session_state.get("enhancement_key") != enhancement_key:
+            try:
+                st.session_state["enhancement_result"] = enhance_image(
+                    current_image, clip_limit=float(clip), tile_size=int(tile)
+                )
+                st.session_state["enhancement_key"] = enhancement_key
+            except Exception as exc:
+                st.error(f"Enhancement gagal dijalankan: {exc}")
+                st.session_state.pop("enhancement_result", None)
+
+        with result_col:
+            with st.container(border=True):
+                panel_title(":material/image:", "Hasil Enhancement")
+                original_col, enhanced_col = st.columns(2, gap="medium")
+                with original_col:
+                    st.markdown(
+                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Asli</div>",
+                        unsafe_allow_html=True,
+                    )
+                    show_image(current_image)
+                with enhanced_col:
+                    st.markdown(
+                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Hasil Enhancement</div>",
+                        unsafe_allow_html=True,
+                    )
+                    enhanced_image = st.session_state.get("enhancement_result")
+                    if enhanced_image is not None:
+                        show_image(enhanced_image)
+                    else:
+                        st.info("Hasil enhancement akan tampil di sini.")
+                st.caption(
+                    f"Metode: CLAHE  •  Clip limit: {clip:.1f}  •  Tile size: {tile} × {tile}  •  Kelas: {current_label}"
+                )
+
+        with st.container(border=True):
+            st.markdown(":material/info: **Tentang Enhancement**")
+            st.markdown(
+                "CLAHE meningkatkan kontras secara lokal agar variasi warna dan tekstur lesi lebih mudah diamati. "
+                "Tahap ini berdiri sendiri dan tidak mengubah hasil Hair Removal atau Segmentasi."
+            )
 
 # ============================================================
 # HAIR REMOVAL
 # ============================================================
 elif page == "Hair Removal":
-    page_header(":material/cleaning_services:", "Hair Removal", "Deteksi rambut dan rekonstruksi area menggunakan metode inpainting.", "PREPROCESSING • HAIR REMOVAL")
+    page_header(
+        ":material/cleaning_services:",
+        "Hair Removal",
+        "Deteksi rambut pada citra dermatoskopi dan rekonstruksi area rambut menggunakan metode inpainting.",
+        "PREPROCESSING • HAIR REMOVAL",
+    )
     if current_image is None:
-        st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
+        st.warning("Pilih gambar dari panel Input Data di sebelah kiri atau unggah gambar terlebih dahulu.")
     else:
-        kernel = st.slider("Black-hat kernel", 9, 31, 17, step=2)
-        threshold = st.slider("Detection threshold", 1, 40, 10)
-        expansion = st.slider("Mask expansion", 0, 7, 2)
-        result = hair_removal_steps(current_image, kernel_size=kernel, threshold=threshold, expansion=expansion)
-        a, b, c = st.columns(3)
-        with a: show_image(result.get("original", current_image), "Original")
-        with b: show_image(result.get("mask"), "Hair mask")
-        with c: show_image(result.get("hair_removed"), "Hair removed")
-        if "hair_percent" in result:
-            st.metric("Area mask rambut", f"{result['hair_percent']:.2f}%")
+        image_height, image_width = current_image.shape[:2]
+        meta1, meta2, meta3 = st.columns(3, gap="medium")
+        with meta1:
+            with st.container(border=True):
+                st.markdown(":material/image: **Citra Terpilih**")
+                st.markdown(f"**{current_id or 'Citra upload'}**")
+        with meta2:
+            with st.container(border=True):
+                st.markdown(":material/open_in_full: **Ukuran Citra**")
+                st.markdown(f"**{image_width} × {image_height} × 3**")
+        with meta3:
+            with st.container(border=True):
+                st.markdown(":material/layers: **Tahap**")
+                st.markdown("**Preprocessing – Hair Removal**")
+
+        st.write("")
+        with st.container(border=True):
+            panel_title(":material/settings:", "Pengaturan Hair Removal")
+            st.caption("Parameter deteksi rambut. Pengaturan ini hanya berlaku untuk proses Hair Removal.")
+            control1, control2, control3 = st.columns(3, gap="large")
+            with control1:
+                kernel = st.slider(
+                    "Black-hat kernel", min_value=9, max_value=31,
+                    value=17, step=2, key="hair_kernel"
+                )
+            with control2:
+                threshold = st.slider(
+                    "Detection threshold", min_value=1, max_value=40,
+                    value=10, step=1, key="hair_threshold"
+                )
+            with control3:
+                expansion = st.slider(
+                    "Mask expansion", min_value=0, max_value=7,
+                    value=2, step=1, key="hair_expansion"
+                )
+
+        hair_key = (str(current_id), int(kernel), int(threshold), int(expansion))
+        if st.session_state.get("hair_removal_key") != hair_key:
+            try:
+                st.session_state["hair_removal_result"] = hair_removal_steps(
+                    current_image,
+                    kernel_size=int(kernel),
+                    threshold=int(threshold),
+                    expansion=int(expansion),
+                )
+                st.session_state["hair_removal_key"] = hair_key
+            except Exception as exc:
+                st.error(f"Hair Removal gagal dijalankan: {exc}")
+                st.session_state.pop("hair_removal_result", None)
+
+        result = st.session_state.get("hair_removal_result")
+        with st.container(border=True):
+            panel_title(":material/image:", "Hasil Hair Removal")
+            if result:
+                original_col, mask_col, removed_col = st.columns(3, gap="medium")
+                with original_col:
+                    st.markdown(
+                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Asli</div>",
+                        unsafe_allow_html=True,
+                    )
+                    show_image(result.get("original", current_image))
+                with mask_col:
+                    st.markdown(
+                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Hair Mask</div>",
+                        unsafe_allow_html=True,
+                    )
+                    show_image(result.get("mask"))
+                with removed_col:
+                    st.markdown(
+                        "<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Setelah Hair Removal</div>",
+                        unsafe_allow_html=True,
+                    )
+                    show_image(result.get("hair_removed"))
+                if "hair_percent" in result:
+                    st.metric("Area mask rambut", f"{result['hair_percent']:.2f}%")
+                st.caption(
+                    f"Black-hat kernel: {kernel}  •  Detection threshold: {threshold}  •  Mask expansion: {expansion}  •  Kelas: {current_label}"
+                )
+            else:
+                st.info("Hasil Hair Removal akan tampil di sini.")
+
+        with st.container(border=True):
+            st.markdown(":material/info: **Tentang Hair Removal**")
+            st.markdown(
+                "Hair mask menunjukkan area rambut yang terdeteksi, sedangkan citra hasil menampilkan rekonstruksi "
+                "area tersebut. Proses ini terpisah dari Enhancement dan tidak mengubah citra sumber dataset."
+            )
 
 # ============================================================
 # GRAYSCALE
