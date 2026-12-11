@@ -9,7 +9,7 @@ import cv2
 # ============================================================
 # CONFIG
 # ============================================================
-st.set_page_config(page_title="DermaCNN | ISIC 2018", page_icon="🧬", layout="wide")
+st.set_page_config(page_title="DermaCNN | ISIC 2018", page_icon=None, layout="wide")
 st.markdown("""
 <style>
 :root {
@@ -224,25 +224,26 @@ def selected_image(data):
 # SIDEBAR
 # ============================================================
 NAV_ITEMS = {
-    "🏠  Home": "Home",
-    "🗂️  Dataset": "Dataset",
-    "🎚️  Filtering": "Filtering",
-    "✂️  Segmentation & Masking": "Segmentation & Masking",
-    "✨  Enhancement": "Enhancement",
-    "🪒  Hair Removal": "Hair Removal",
-    "🌗  Grayscale": "Grayscale",
-    "🧠  Training (CNN)": "Training (CNN)",
-    "📊  Evaluation": "Evaluation",
+    ":material/home:  Home": "Home",
+    ":material/dataset:  Dataset": "Dataset",
+    ":material/tune:  Filtering": "Filtering",
+    ":material/crop_free:  Segmentation & Masking": "Segmentation & Masking",
+    ":material/contrast:  Enhancement": "Enhancement",
+    ":material/cleaning_services:  Hair Removal": "Hair Removal",
+    ":material/tonality:  Grayscale": "Grayscale",
+    ":material/hub:  Training (CNN)": "Training (CNN)",
+    ":material/analytics:  Evaluation": "Evaluation",
 }
 st.sidebar.markdown(
     """
     <div style="padding:8px 4px 16px 4px">
-      <div style="font-size:1.55rem;font-weight:800;color:#f6efff">🧬 DermaCNN</div>
+      <div style="font-size:1.55rem;font-weight:800;color:#f6efff">DermaCNN</div>
       <div style="font-size:.78rem;color:#b9a9ce;margin-left:38px">Skin Lesion Image Processing</div>
     </div>
     """,
     unsafe_allow_html=True,
 )
+st.sidebar.markdown(":material/biotech: **DermaCNN**", help="DermaCNN skin lesion research prototype")
 selected_nav = st.sidebar.radio(
     "Navigasi",
     list(NAV_ITEMS.keys()),
@@ -251,32 +252,32 @@ selected_nav = st.sidebar.radio(
 page = NAV_ITEMS[selected_nav]
 
 st.sidebar.markdown("---")
-st.sidebar.markdown("### 🗃️ Dataset")
+st.sidebar.markdown("### :material/database: Dataset")
 if dataset_error:
     st.sidebar.warning("Dataset belum terbaca")
     st.sidebar.caption(dataset_error)
 else:
     st.sidebar.success(f"{len(df):,} gambar terbaca")
-    for code, icon in [("MEL", "🟣"), ("NV", "🔵"), ("BKL", "🟠")]:
+    for code in ["MEL", "NV", "BKL"]:
         st.sidebar.markdown(
             f"<div style='display:flex;justify-content:space-between;padding:2px 4px;color:#e9e0f4'>"
-            f"<span>{icon} {code}</span><b>{counts.get(code, 0):,}</b></div>",
+            f"<span>{code}</span><b>{counts.get(code, 0):,}</b></div>",
             unsafe_allow_html=True,
         )
-if st.sidebar.button("↻  Refresh Dataset", use_container_width=True):
+if st.sidebar.button(":material/refresh:  Refresh Dataset", use_container_width=True):
     get_dataset.clear()
     st.rerun()
 
 st.sidebar.markdown("---")
-st.sidebar.markdown("### 🖼️ Input Data")
+st.sidebar.markdown("### :material/add_photo_alternate: Input Data")
 st.sidebar.caption("Pilih citra dari dataset atau unggah citra baru.")
 st.sidebar.radio(
     "Sumber citra",
-    ["📁 Dataset", "⬆️ Upload"],
+    [":material/folder_open: Dataset", ":material/upload: Upload"],
     key="input_mode_label",
     label_visibility="collapsed",
 )
-input_mode = "Upload" if st.session_state.input_mode_label == "⬆️ Upload" else "Dataset"
+input_mode = "Upload" if st.session_state.input_mode_label == ":material/upload: Upload" else "Dataset"
 if input_mode == "Upload":
     uploaded = st.sidebar.file_uploader(
         "Upload Citra Lesi",
@@ -304,7 +305,7 @@ st.sidebar.markdown(
 # HOME
 # ============================================================
 if page == "Home":
-    page_header("🧬", "DermaCNN", "Skin Lesion Image Processing & CNN Classification — eksplorasi citra dermatoskopi untuk kelas MEL, NV, dan BKL.", "HOME • OVERVIEW")
+    page_header(":material/biotech:", "DermaCNN", "Skin Lesion Image Processing & CNN Classification — eksplorasi citra dermatoskopi untuk kelas MEL, NV, dan BKL.", "HOME • OVERVIEW")
     c1, c2, c3 = st.columns(3)
     c1.metric("Total gambar", f"{len(df):,}")
     c2.metric("Jumlah kelas", f"{df.label.nunique() if not df.empty else 0}/3")
@@ -329,7 +330,7 @@ if page == "Home":
 # DATASET PAGE
 # ============================================================
 elif page == "Dataset":
-    page_header("🗂️", "Dataset Explorer", "Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.", "DATA MANAGEMENT")
+    page_header(":material/dataset:", "Dataset Explorer", "Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.", "DATA MANAGEMENT")
     if df.empty:
         st.error(dataset_error or "Dataset kosong.")
     else:
@@ -344,7 +345,7 @@ elif page == "Dataset":
 # ============================================================
 elif page == "Filtering":
     page_header(
-        "🎚️", "Filtering",
+        ":material/tune:", "Filtering",
         "Penerapan filter citra untuk mereduksi noise dan mempertahankan detail penting pada citra lesi kulit.",
         "PREPROCESSING • FILTERING",
     )
@@ -355,22 +356,22 @@ elif page == "Filtering":
         meta1, meta2, meta3 = st.columns(3)
         with meta1:
             with st.container(border=True):
-                st.markdown("🖼️ **Citra Terpilih**")
+                st.markdown(":material/image: **Citra Terpilih**")
                 st.markdown(f"**{current_id or 'Citra upload'}**")
         with meta2:
             with st.container(border=True):
-                st.markdown("↗️ **Ukuran Citra**")
+                st.markdown(":material/open_in_full: **Ukuran Citra**")
                 st.markdown(f"**{image_width} × {image_height} × 3**")
         with meta3:
             with st.container(border=True):
-                st.markdown("▱ **Tahap**")
+                st.markdown(":material/layers: **Tahap**")
                 st.markdown("**Preprocessing – Filtering**")
 
         st.write("")
         settings_col, result_col = st.columns([0.82, 1.72], gap="large")
         with settings_col:
             with st.container(border=True):
-                panel_title("⚙️", "Pengaturan Filtering")
+                panel_title(":material/settings:", "Pengaturan Filtering")
                 method = st.selectbox(
                     "Metode Filter",
                     ["Mean Filter", "Median Filter", "Gaussian Filter"],
@@ -392,7 +393,7 @@ elif page == "Filtering":
                     st.caption("Sigma hanya digunakan pada Gaussian Filter.")
                 st.markdown("")
                 apply_clicked = st.button(
-                    "▶  Terapkan Filtering",
+                    ":material/play_arrow:  Terapkan Filtering",
                     type="primary",
                     use_container_width=True,
                 )
@@ -413,7 +414,7 @@ elif page == "Filtering":
 
         with result_col:
             with st.container(border=True):
-                panel_title("🖼️", "Hasil Filtering")
+                panel_title(":material/image:", "Hasil Filtering")
                 original_col, filtered_col = st.columns(2, gap="medium")
                 with original_col:
                     st.markdown("<div style='text-align:center;font-weight:650;margin-bottom:8px'>Citra Asli</div>", unsafe_allow_html=True)
@@ -428,7 +429,7 @@ elif page == "Filtering":
                 st.caption(f"Metode: {method}  •  Kernel: ({kernel}, {kernel})  •  Kelas: {current_label}")
 
         with st.container(border=True):
-            st.markdown("**ⓘ Struktur Aplikasi**")
+            st.markdown(":material/info: **Struktur Aplikasi**")
             st.markdown(
                 "Seluruh tampilan (UI) berada di `app.py`, sedangkan fungsi proses Filtering dijalankan "
                 "dari backend terpisah di `modules/preprocessing/filtering.py`."
@@ -438,7 +439,7 @@ elif page == "Filtering":
 # SEGMENTATION / MASKING
 # ============================================================
 elif page == "Segmentation & Masking":
-    page_header("✂️", "Segmentation & Masking", "Segmentasi lesi menggunakan Otsu Thresholding dan operasi morfologi.", "PREPROCESSING • SEGMENTATION")
+    page_header(":material/crop_free:", "Segmentation & Masking", "Segmentasi lesi menggunakan Otsu Thresholding dan operasi morfologi.", "PREPROCESSING • SEGMENTATION")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -462,7 +463,7 @@ elif page == "Segmentation & Masking":
 # ENHANCEMENT
 # ============================================================
 elif page == "Enhancement":
-    page_header("✨", "Enhancement", "Peningkatan kontras citra untuk memperjelas karakteristik lesi kulit.", "PREPROCESSING • ENHANCEMENT")
+    page_header(":material/contrast:", "Enhancement", "Peningkatan kontras citra untuk memperjelas karakteristik lesi kulit.", "PREPROCESSING • ENHANCEMENT")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -477,7 +478,7 @@ elif page == "Enhancement":
 # HAIR REMOVAL
 # ============================================================
 elif page == "Hair Removal":
-    page_header("🪒", "Hair Removal", "Deteksi rambut dan rekonstruksi area menggunakan metode inpainting.", "PREPROCESSING • HAIR REMOVAL")
+    page_header(":material/cleaning_services:", "Hair Removal", "Deteksi rambut dan rekonstruksi area menggunakan metode inpainting.", "PREPROCESSING • HAIR REMOVAL")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -496,7 +497,7 @@ elif page == "Hair Removal":
 # GRAYSCALE
 # ============================================================
 elif page == "Grayscale":
-    page_header("🌗", "Grayscale", "Konversi citra RGB menjadi intensitas grayscale untuk analisis visual.", "PREPROCESSING • GRAYSCALE")
+    page_header(":material/tonality:", "Grayscale", "Konversi citra RGB menjadi intensitas grayscale untuk analisis visual.", "PREPROCESSING • GRAYSCALE")
     if current_image is None:
         st.warning("Pilih gambar dari dataset atau upload gambar terlebih dahulu.")
     else:
@@ -509,7 +510,7 @@ elif page == "Grayscale":
 # TRAINING
 # ============================================================
 elif page == "Training (CNN)":
-    page_header("🧠", "Training CNN", "Pelatihan model menggunakan ISIC 2018 Ground Truth untuk kelas MEL, NV, dan BCC.", "MODEL DEVELOPMENT • CNN")
+    page_header(":material/hub:", "Training CNN", "Pelatihan model menggunakan ISIC 2018 Ground Truth untuk kelas MEL, NV, dan BCC.", "MODEL DEVELOPMENT • CNN")
     if load_isic2018_training_dataset is None or train_model is None:
         st.error("Backend training gagal di-import.")
         st.code(TRAIN_IMPORT_ERROR or "Unknown error")
@@ -553,7 +554,7 @@ elif page == "Training (CNN)":
             st.caption("Arsitektur CNN tetap mengikuti model pada project ZIP awal (Conv2D 32–64–128, Dense 128, Dropout 0.35). Class weighting digunakan untuk membantu ketidakseimbangan kelas.")
             progress_bar = st.progress(0)
             status_text = st.empty()
-            if st.button("🚀 Mulai Training CNN", type="primary", use_container_width=True):
+            if st.button(":material/play_arrow:  Mulai Training CNN", type="primary", use_container_width=True):
                 def update_progress(stage, current, total_steps, logs=None):
                     if stage == "epoch":
                         progress_bar.progress(min(float(current) / max(total_steps, 1), 1.0))
@@ -587,14 +588,14 @@ elif page == "Training (CNN)":
 # EVALUATION
 # ============================================================
 elif page == "Evaluation":
-    page_header("📊", "Evaluation", "Evaluasi performa model CNN pada test set ISIC 2018 untuk kelas MEL, NV, dan BCC.", "MODEL PERFORMANCE • EVALUATION")
+    page_header(":material/analytics:", "Evaluation", "Evaluasi performa model CNN pada test set ISIC 2018 untuk kelas MEL, NV, dan BCC.", "MODEL PERFORMANCE • EVALUATION")
     if evaluate_model is None:
         st.error("Module evaluation gagal di-import.")
         st.code(EVAL_IMPORT_ERROR or "Unknown error")
     elif "training_result" not in st.session_state:
         st.info("Belum ada hasil training pada sesi ini. Muat dataset ISIC 2018 dan jalankan Training CNN terlebih dahulu.")
     else:
-        if st.button("📈 Tampilkan hasil evaluasi", type="primary"):
+        if st.button(":material/analytics:  Tampilkan hasil evaluasi", type="primary"):
             try:
                 with st.spinner("Menghitung metrik pada test set..."):
                     results = evaluate_model(st.session_state["training_result"])
