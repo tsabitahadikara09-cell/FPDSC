@@ -13,6 +13,10 @@ st.set_page_config(page_title="DermaCNN | ISIC 2018", page_icon=None, layout="wi
 st.markdown("""
 <style>
 :root {
+    --ios-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+                "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: var(--ios-font);
+    font-size: 16px;
     --bg: #111019;
     --panel: #211d2b;
     --panel-soft: #1b1724;
@@ -22,7 +26,11 @@ st.markdown("""
     --text: #f5f0ff;
     --muted: #b8aecb;
 }
-.stApp {background:var(--bg); color:var(--text)}
+.stApp {background:var(--bg); color:var(--text); font-family:var(--ios-font)}
+html, body, [class*="css"], [data-testid], button, input, textarea, select,
+.stMarkdown, .stText, .stCaption, label, p, li, td, th {
+    font-family: var(--ios-font) !important;
+}
 [data-testid="stSidebar"] {
     background:linear-gradient(180deg,#191521 0%,#17131f 100%);
     border-right:1px solid #40334f;
@@ -311,20 +319,12 @@ counts = {c: int((df.label == c).sum()) if not df.empty else 0 for c in CLASS_CO
 # ============================================================
 @st.cache_data(show_spinner=False)
 def load_ground_truth_summary():
+    """Membaca CSV Ground Truth ISIC 2018 Task 3 untuk 7 kelas asli.
+    Mendukung folder Training_GroundTruth dan Validation_GroundTruth.
     """
-    Membaca CSV Ground Truth ISIC 2018 Task 3.
-    Mendukung struktur folder:
-      data/ISIC2018/Training_GroundTruth/
-      data/ISIC2018/Validation_GroundTruth/
-    """
-    roots = [
-        Path("data/ISIC2018"),
-        Path("data"),
-        Path("dataset"),
-        Path("."),
-    ]
-    csv_files = []
-    seen = set()
+    all_classes = ["MEL", "NV", "BCC", "AKIEC", "BKL", "DF", "VASC"]
+    roots = [Path("data/ISIC2018"), Path("data"), Path("dataset"), Path(".")]
+    csv_files, seen = [], set()
     for root in roots:
         if root.exists():
             for csv_path in root.rglob("*.csv"):
@@ -333,25 +333,21 @@ def load_ground_truth_summary():
                     seen.add(resolved)
                     csv_files.append(csv_path)
 
-    training_frames = []
-    validation_frames = []
+    training_frames, validation_frames = [], []
     for csv_path in csv_files:
         path_text = str(csv_path).lower()
         try:
             frame = pd.read_csv(csv_path)
         except Exception:
             continue
-
         normalized = {str(col).strip().upper(): col for col in frame.columns}
-        target_cols = [normalized[c] for c in ["MEL", "NV", "BKL"] if c in normalized]
-        if len(target_cols) != 3:
+        if not all(label in normalized for label in all_classes):
             continue
-
-        # Keep only the expected one-hot Ground Truth rows.
         frame = frame.copy()
-        for col in target_cols:
-            frame[col] = pd.to_numeric(frame[col], errors="coerce").fillna(0)
-
+        for label in all_classes:
+            frame[normalized[label]] = pd.to_numeric(
+                frame[normalized[label]], errors="coerce"
+            ).fillna(0)
         if "training" in path_text:
             training_frames.append(frame)
         elif "validation" in path_text:
@@ -359,29 +355,33 @@ def load_ground_truth_summary():
 
     def class_counts(frames):
         if not frames:
-            return {"MEL": 0, "NV": 0, "BKL": 0}, 0
+            return {label: 0 for label in all_classes}, 0
         combined = pd.concat(frames, ignore_index=True)
-        counts_out = {}
-        for label in ["MEL", "NV", "BKL"]:
-            col = next((c for c in combined.columns if str(c).strip().upper() == label), None)
-            counts_out[label] = int(combined[col].sum()) if col is not None else 0
+        normalized = {str(col).strip().upper(): col for col in combined.columns}
+        counts_out = {label: int(combined[normalized[label]].sum()) for label in all_classes}
         return counts_out, int(len(combined))
 
-    train_counts, train_rows = class_counts(training_frames)
-    val_counts, val_rows = class_counts(validation_frames)
-
+    train_all, train_rows = class_counts(training_frames)
+    val_all, val_rows = class_counts(validation_frames)
     if train_rows == 0 and val_rows == 0:
         return None
 
+    target_classes = ["MEL", "NV", "BKL"]
+    train_target = {c: train_all[c] for c in target_classes}
+    val_target = {c: val_all[c] for c in target_classes}
     return {
-        "training_counts": train_counts,
-        "validation_counts": val_counts,
+        "all_classes": all_classes,
+        "training_all_counts": train_all,
+        "validation_all_counts": val_all,
+        "all_class_counts": {c: train_all[c] + val_all[c] for c in all_classes},
+        "training_counts": train_target,
+        "validation_counts": val_target,
         "training_rows": train_rows,
         "validation_rows": val_rows,
         "total_rows": train_rows + val_rows,
-        "target_training": sum(train_counts.values()),
-        "target_validation": sum(val_counts.values()),
-        "target_total": sum(train_counts.values()) + sum(val_counts.values()),
+        "target_training": sum(train_target.values()),
+        "target_validation": sum(val_target.values()),
+        "target_total": sum(train_target.values()) + sum(val_target.values()),
     }
 
 
@@ -619,20 +619,23 @@ if page == "Home":
 # ============================================================
 elif page == "Dataset":
     st.markdown("""
-    <div style="height:8px"></div>
     <div class="dsx-hero">
       <div class="dsx-title">▤ &nbsp; Dataset <span>Explorer</span></div>
       <div class="dsx-subtitle">Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.</div>
     </div>
     """, unsafe_allow_html=True)
 
-    # Ground Truth adalah jumlah label pada CSV; file gambar dihitung terpisah.
+    all_classes = ["MEL", "NV", "BCC", "AKIEC", "BKL", "DF", "VASC"]
+    target_classes = ["MEL", "NV", "BKL"]
+    unused_classes = ["BCC", "AKIEC", "DF", "VASC"]
+
     train_rows = ground_truth["training_rows"] if ground_truth else 0
     val_rows = ground_truth["validation_rows"] if ground_truth else 0
-    train_counts = ground_truth["training_counts"] if ground_truth else {c: 0 for c in ["MEL", "NV", "BKL"]}
-    val_counts = ground_truth["validation_counts"] if ground_truth else {c: 0 for c in ["MEL", "NV", "BKL"]}
+    train_counts = ground_truth["training_counts"] if ground_truth else {c: 0 for c in target_classes}
+    val_counts = ground_truth["validation_counts"] if ground_truth else {c: 0 for c in target_classes}
+    all_class_counts = ground_truth["all_class_counts"] if ground_truth else {c: 0 for c in all_classes}
     gt_total = ground_truth["total_rows"] if ground_truth else len(df)
-    target_total = ground_truth["target_total"] if ground_truth else sum(counts.get(c, 0) for c in ["MEL", "NV", "BKL"])
+    target_total = ground_truth["target_total"] if ground_truth else sum(counts.get(c, 0) for c in target_classes)
 
     validation_image_count = count_images_in_folder("data/ISIC2018/Validation_Input")
     if validation_image_count == 0:
@@ -640,9 +643,8 @@ elif page == "Dataset":
     if validation_image_count == 0:
         validation_image_count = count_images_in_folder("data/ISIC2018/Validation")
 
-    # Pilih satu contoh citra aktual untuk tiap kelas.
     sample_rows = {}
-    for class_code in ["MEL", "NV", "BKL"]:
+    for class_code in target_classes:
         class_data = df[df["label"] == class_code] if not df.empty else pd.DataFrame()
         sample_rows[class_code] = class_data.iloc[0] if not class_data.empty else None
     sample_count = sum(row is not None for row in sample_rows.values())
@@ -651,11 +653,9 @@ elif page == "Dataset":
         ("Total Data Dataset", f"{gt_total:,}".replace(",", "."),
          f"Training ({train_rows:,}) + Validation ({val_rows:,})".replace(",", ".")
          if ground_truth else "Label yang berhasil dibaca"),
-        ("Data Kelas Target", f"{target_total:,}".replace(",", "."), "MEL, NV, BKL"),
-        ("Gambar Validation", f"{validation_image_count:,}".replace(",", "."),
-         "Dari folder Validation Input"),
-        ("Gambar untuk Preprocessing", str(sample_count),
-         "(1 MEL, 1 NV, 1 BKL)" if sample_count == 3 else "Sampel citra yang tersedia"),
+        ("Data Kelas Target (3 Kelas)", f"{target_total:,}".replace(",", "."), "MEL, NV, BKL"),
+        ("Gambar Validation", f"{validation_image_count:,}".replace(",", "."), "Dari ZIP Validation Input"),
+        ("Gambar untuk Preprocessing", str(sample_count), "(1 MEL, 1 NV, 1 BKL)" if sample_count == 3 else "Sampel citra yang tersedia"),
     ]
     metric_cols = st.columns(4, gap="medium")
     for col, (label, value, note) in zip(metric_cols, metric_items):
@@ -668,12 +668,14 @@ elif page == "Dataset":
             )
 
     st.write("")
-    info_col, chart_col = st.columns([0.9, 1.1], gap="medium")
+    info_col, chart_col = st.columns([0.9, 1.35], gap="medium")
     with info_col:
         info_rows = [
             ("▧", "Nama Dataset", "ISIC 2018 – Task 3"),
             ("▱", "Jenis Dataset", "Skin Lesion /<br>Dermoscopic Images"),
-            ("♧", "Kelas Target", "MEL, NV, BKL"),
+            ("♧", "Total Kelas (Dataset Asli)", "7 Kelas"),
+            ("✓", "Kelas yang Digunakan", "3 Kelas (MEL, NV, BKL)"),
+            ("⊗", "Kelas Tidak Digunakan", "BCC, AKIEC, DF, VASC"),
             ("♙", "Arsitektur Model", "EfficientNet (CNN)"),
             ("▤", "Sumber", "ISIC 2018 Challenge<br><small>(International Skin Imaging Collaboration)</small>"),
         ]
@@ -690,22 +692,16 @@ elif page == "Dataset":
 
     with chart_col:
         st.markdown(
-            '<div class="dsx-panel"><div class="dsx-panel-head">▥ &nbsp; Distribusi Kelas Target</div>'
+            '<div class="dsx-panel"><div class="dsx-panel-head">▥ &nbsp; Distribusi Kelas</div>'
             '<div class="dsx-panel-body">',
             unsafe_allow_html=True,
         )
-        chart_values = [
-            train_counts.get(c, 0) + val_counts.get(c, 0)
-            if ground_truth else counts.get(c, 0)
-            for c in ["MEL", "NV", "BKL"]
-        ]
-        fig, ax = plt.subplots(figsize=(8, 3.15))
+        chart_values = [all_class_counts.get(c, 0) for c in all_classes]
+        chart_colors = ["#963df0" if c in target_classes else "#77727f" for c in all_classes]
+        fig, ax = plt.subplots(figsize=(8.4, 3.45))
         fig.patch.set_facecolor("#211b30")
         ax.set_facecolor("#211b30")
-        bars = ax.bar(
-            ["MEL", "NV", "BKL"], chart_values,
-            color=["#b05af0", "#8549eb", "#d28be8"], width=0.68
-        )
+        bars = ax.bar(all_classes, chart_values, color=chart_colors, width=0.68)
         ax.set_ylabel("Jumlah Gambar", color="#f3eaff")
         ax.tick_params(colors="#eee5fa", labelsize=9)
         ax.spines["bottom"].set_color("#8975a2")
@@ -717,11 +713,14 @@ elif page == "Dataset":
         max_value = max(chart_values, default=0)
         ax.set_ylim(0, max_value * 1.2 if max_value else 1)
         for bar, value in zip(bars, chart_values):
-            ax.text(
-                bar.get_x() + bar.get_width() / 2, bar.get_height(),
-                f"{value:,}".replace(",", "."),
-                ha="center", va="bottom", color="white", fontweight="bold", fontsize=10
-            )
+            ax.text(bar.get_x() + bar.get_width()/2, bar.get_height(),
+                    f"{value:,}".replace(",", "."), ha="center", va="bottom",
+                    color="white", fontweight="bold", fontsize=10)
+        from matplotlib.patches import Patch
+        ax.legend(handles=[
+            Patch(facecolor="#963df0", label="Kelas yang Digunakan (3 Kelas)"),
+            Patch(facecolor="#77727f", label="Kelas Lainnya (4 Kelas)"),
+        ], loc="upper right", frameon=False, labelcolor="#f3eaff", fontsize=8)
         fig.tight_layout()
         st.pyplot(fig, use_container_width=True, clear_figure=True)
         plt.close(fig)
@@ -737,9 +736,8 @@ elif page == "Dataset":
         )
         if ground_truth:
             table_rows = []
-            for class_code in ["MEL", "NV", "BKL"]:
-                tr = train_counts.get(class_code, 0)
-                va = val_counts.get(class_code, 0)
+            for class_code in target_classes:
+                tr, va = train_counts.get(class_code, 0), val_counts.get(class_code, 0)
                 table_rows.append({
                     "Kelas": class_code,
                     f"Training ({train_rows:,})".replace(",", "."): f"{tr:,}".replace(",", "."),
@@ -747,7 +745,7 @@ elif page == "Dataset":
                     "Total": f"{tr + va:,}".replace(",", "."),
                 })
             table_rows.append({
-                "Kelas": "Total",
+                "Kelas": "Total (3 Kelas)",
                 f"Training ({train_rows:,})".replace(",", "."): f"{ground_truth['target_training']:,}".replace(",", "."),
                 f"Validation ({val_rows:,})".replace(",", "."): f"{ground_truth['target_validation']:,}".replace(",", "."),
                 "Total": f"{ground_truth['target_total']:,}".replace(",", "."),
@@ -755,11 +753,8 @@ elif page == "Dataset":
             st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
         else:
             st.warning("CSV Ground Truth belum ditemukan. Tabel menampilkan gambar yang berhasil dibaca.")
-            fallback = [
-                {"Kelas": c, "Gambar terbaca": counts.get(c, 0)}
-                for c in ["MEL", "NV", "BKL"]
-            ]
-            fallback.append({"Kelas": "Total", "Gambar terbaca": len(df)})
+            fallback = [{"Kelas": c, "Gambar terbaca": counts.get(c, 0)} for c in target_classes]
+            fallback.append({"Kelas": "Total (3 Kelas)", "Gambar terbaca": sum(counts.get(c, 0) for c in target_classes)})
             st.dataframe(pd.DataFrame(fallback), use_container_width=True, hide_index=True)
         st.markdown('</div></div>', unsafe_allow_html=True)
 
@@ -770,7 +765,7 @@ elif page == "Dataset":
             unsafe_allow_html=True,
         )
         image_cols = st.columns(3, gap="small")
-        for image_col, class_code in zip(image_cols, ["MEL", "NV", "BKL"]):
+        for image_col, class_code in zip(image_cols, target_classes):
             with image_col:
                 row = sample_rows[class_code]
                 if row is not None:
@@ -790,7 +785,7 @@ elif page == "Dataset":
     if ground_truth:
         st.caption(
             f"Ground Truth: {gt_total:,} baris label (Training {train_rows:,} + Validation {val_rows:,}); "
-            f"kelas target MEL, NV, dan BKL berjumlah {target_total:,}. "
+            f"7 kelas asli, dengan kelas target MEL, NV, dan BKL berjumlah {target_total:,}. "
             f"Jumlah citra yang tersedia untuk preprocessing saat ini: {sample_count} sampel."
             .replace(",", ".")
         )
