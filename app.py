@@ -199,15 +199,22 @@ div[data-testid="stAlert"] {border-radius:12px}
 
 /* ===== Dataset Explorer: reference-matched UI only ===== */
 .dsx-hero {
-  position:relative; overflow:hidden; margin:0 0 18px; padding:2px 4px 16px;
+  position:relative; overflow:visible; margin:12px 0 20px; padding:18px 16px 18px;
+  min-height:112px; box-sizing:border-box;
   background:
     radial-gradient(ellipse at 91% 18%,rgba(169,88,239,.22),transparent 29%),
     linear-gradient(105deg,rgba(25,18,40,.98),rgba(35,22,54,.62));
+  border:1px solid rgba(116,82,151,.24);
   border-radius:17px;
 }
-.dsx-title {font-size:clamp(2.15rem,3.6vw,3.15rem);font-weight:850;letter-spacing:-.045em;line-height:1.05;color:#fff}
+.dsx-title {
+  display:block; padding-top:2px; margin:0;
+  font-size:clamp(2.15rem,3.6vw,3.15rem); font-weight:850;
+  letter-spacing:-.045em; line-height:1.2; color:#fff;
+  overflow:visible;
+}
 .dsx-title span {color:#a65cf0}
-.dsx-subtitle {font-size:.98rem;color:#e2d7ef;margin-top:7px}
+.dsx-subtitle {font-size:.98rem;color:#e2d7ef;margin-top:8px;line-height:1.45}
 .dsx-metric {
   min-height:132px;height:100%;padding:15px 17px;border:1px solid #604782;border-radius:17px;
   background:linear-gradient(120deg,#39235d 0%,#2b2140 46%,#241d35 100%);
@@ -612,6 +619,7 @@ if page == "Home":
 # ============================================================
 elif page == "Dataset":
     st.markdown("""
+    <div style="height:8px"></div>
     <div class="dsx-hero">
       <div class="dsx-title">▤ &nbsp; Dataset <span>Explorer</span></div>
       <div class="dsx-subtitle">Eksplorasi citra dermatoskopi, distribusi kelas, dan data gambar yang terbaca.</div>
